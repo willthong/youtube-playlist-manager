@@ -6,6 +6,8 @@ import os
 
 from flask import Flask
 
+from app.config import resolve_settings
+
 DEFAULT_HOST = "0.0.0.0"
 DEFAULT_PORT = 8000
 
@@ -13,14 +15,16 @@ DEFAULT_PORT = 8000
 def create_app(config: dict[str, object] | None = None) -> Flask:
     """Build and configure the Flask application."""
     app = Flask(__name__)
-    app.config["DATABASE_PATH"] = os.environ.get("DATABASE_PATH", "/data/app.db")
-    app.config["YT_CLIENT_ID"] = os.environ.get("YT_CLIENT_ID", "")
-    app.config["YT_CLIENT_SECRET"] = os.environ.get("YT_CLIENT_SECRET", "")
-    app.config["YT_REDIRECT_URI"] = os.environ.get(
-        "YT_REDIRECT_URI", "http://localhost:8000/auth/oauth2callback"
-    )
-    if config:
-        app.config.update(config)
+    # Environment first, then explicit config overrides (which also win for
+    # the derived database path). See app.config for the documented precedence.
+    app.config.update(resolve_settings(config))
+    if not (os.environ.get("SECRET_KEY") or "").strip() and not (
+        config and config.get("SECRET_KEY")
+    ):
+        app.logger.warning(
+            "SECRET_KEY is not set; using an ephemeral key. Set SECRET_KEY in .env "
+            "so browser sessions survive restarts."
+        )
 
     from app import db
     from app.api import document_auth_routes

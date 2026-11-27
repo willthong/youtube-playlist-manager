@@ -34,7 +34,7 @@ from pathlib import Path
 
 from flask import Flask, current_app, g
 
-DEFAULT_DATABASE_PATH = "/data/app.db"
+from app.config import DEFAULT_DATABASE_PATH
 
 _V1_SCHEMA = """
 CREATE TABLE IF NOT EXISTS playlists (

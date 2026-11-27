@@ -3,25 +3,39 @@ services:
     build: .
     image: youtube-playlist-manager:local
     ports:
-      - "8000:8000"
+      # PORT can be changed in .env; the container listens on the same port.
+      - "${PORT:-8000}:${PORT:-8000}"
     environment:
-      PORT: "8000"
-      DATABASE_PATH: /data/app.db
       HOST: 0.0.0.0
-    # Optional local secrets (Google OAuth client, etc.); ignored when absent.
+      PORT: "${PORT:-8000}"
+      # Fail fast when .env was not created or SECRET_KEY is blank.
+      SECRET_KEY: "${SECRET_KEY:?Set SECRET_KEY in .env (see .env.example)}"
+      YT_CLIENT_ID: "${YT_CLIENT_ID:-}"
+      YT_CLIENT_SECRET: "${YT_CLIENT_SECRET:-}"
+      YT_REDIRECT_URI: "${YT_REDIRECT_URI:-http://localhost:8000/auth/oauth2callback}"
+      # The container always writes to the named volume. DATA_DIR in .env is a
+      # host-side local-development setting and is intentionally not forwarded.
+      DATA_DIR: /data
+      DATABASE_PATH: /data/app.db
+    # Optional: load any remaining values from .env when it exists.
     env_file:
       - path: .env
         required: false
     volumes:
-      - ./data:/data
+      # Named volume (not a host bind mount) so the non-root appuser can write
+      # the SQLite file and its WAL/SHM siblings.
+      - ytpm-data:/data
     restart: unless-stopped
     healthcheck:
       test:
         - CMD
         - python
         - -c
-        - "import urllib.request; urllib.request.urlopen('http://localhost:8000/healthz')"
+        - "import os, urllib.request; urllib.request.urlopen(f\"http://localhost:{os.environ.get('PORT', '8000')}/healthz\")"
       interval: 30s
       timeout: 5s
       retries: 3
       start_period: 10s
+
+volumes:
+  ytpm-data:
