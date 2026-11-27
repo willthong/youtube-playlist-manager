@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+
+{% block title %}
+  {% if playlist %}{{ playlist.title or 'Untitled playlist' }} · {% endif %}YouTube Playlist Manager
+{% endblock %}
+
+{% block main %}
+  {% if playlist %}
+    {% include "_playlist_panel.html" %}
+  {% else %}
+    <section class="empty-state" aria-labelledby="empty-state-title">
+      <h1 id="empty-state-title">No playlists yet</h1>
+      <p>
+        Create a private playlist here, or press <strong>Sync now</strong> to import
+        the private playlists already in your YouTube account.
+      </p>
+      <md-filled-button data-open-new-playlist type="button">Create a playlist</md-filled-button>
+    </section>
+  {% endif %}
+{% endblock %}

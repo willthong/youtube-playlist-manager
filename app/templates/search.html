@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+
+{% block title %}Search · YouTube Playlist Manager{% endblock %}
+
+{% block main %}
+  <header class="page-header">
+    <p class="eyebrow">Search</p>
+    <h1>Search videos</h1>
+  </header>
+
+  {% if q %}
+  <section class="placeholder-card" aria-labelledby="search-placeholder-title">
+    <h2 id="search-placeholder-title">Results for “{{ q }}”</h2>
+    <p>Full-text results with inline notes arrive in issue #12.</p>
+  </section>
+  {% else %}
+  <section class="placeholder-card" aria-labelledby="search-placeholder-title">
+    <h2 id="search-placeholder-title">Search titles, channels and notes</h2>
+    <p>Use the search box in the sidebar. Results with inline notes arrive in issue #12.</p>
+  </section>
+  {% endif %}
+{% endblock %}

@@ -1,0 +1,270 @@
+import "@material/web/dialog/dialog.js";
+import "@material/web/button/filled-button.js";
+import "@material/web/button/filled-tonal-button.js";
+import "@material/web/button/text-button.js";
+import "@material/web/textfield/outlined-text-field.js";
+import "@material/web/progress/circular-progress.js";
+
+const SNACKBAR_TIMEOUT_MS = 5000;
+const ERROR_TIMEOUT_MS = 8000;
+
+let snackbarTimer = 0;
+
+export class ApiError extends Error {
+  constructor(message, status, payload) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.payload = payload;
+  }
+}
+
+/**
+ * Fetch JSON and turn a structured API error into a thrown ApiError.
+ * Shared by the playlist table, notes and sync UI.
+ */
+export async function apiFetch(url, options = {}) {
+  const { headers, ...rest } = options;
+  const response = await fetch(url, {
+    ...rest,
+    headers: {
+      Accept: "application/json",
+      ...(rest.body ? { "Content-Type": "application/json" } : {}),
+      ...headers,
+    },
+  });
+
+  let payload = null;
+  if ((response.headers.get("content-type") || "").includes("application/json")) {
+    try {
+      payload = await response.json();
+    } catch {
+      payload = null;
+    }
+  }
+
+  if (!response.ok) {
+    const message = payload?.message || `Request failed (${response.status})`;
+    throw new ApiError(message, response.status, payload);
+  }
+  return payload;
+}
+
+export function showSnackbar(message, { tone = "info", timeout = SNACKBAR_TIMEOUT_MS } = {}) {
+  const snackbar = document.getElementById("snackbar");
+  if (!snackbar) return;
+
+  window.clearTimeout(snackbarTimer);
+  snackbar.textContent = message;
+  snackbar.dataset.tone = tone;
+  snackbar.hidden = false;
+  if (timeout) {
+    snackbarTimer = window.setTimeout(() => {
+      snackbar.hidden = true;
+    }, timeout);
+  }
+}
+
+export function showError(message) {
+  showSnackbar(message, { tone: "error", timeout: ERROR_TIMEOUT_MS });
+}
+
+export function showBanner(elementOrSelector, message) {
+  const banner = resolveElement(elementOrSelector);
+  if (!banner) return;
+  banner.textContent = message;
+  banner.hidden = false;
+}
+
+export function clearBanner(elementOrSelector) {
+  const banner = resolveElement(elementOrSelector);
+  if (!banner) return;
+  banner.textContent = "";
+  banner.hidden = true;
+}
+
+export function formatTimestamp(value) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  return new Intl.DateTimeFormat(undefined, {
+    dateStyle: "medium",
+    timeStyle: "short",
+  }).format(date);
+}
+
+function resolveElement(elementOrSelector) {
+  if (!elementOrSelector) return null;
+  if (typeof elementOrSelector === "string") {
+    return document.querySelector(elementOrSelector);
+  }
+  return elementOrSelector;
+}
+
+function setLastSync(value) {
+  const lastSync = document.getElementById("last-sync");
+  if (!lastSync) return;
+
+  lastSync.dataset.iso = value || "";
+  lastSync.replaceChildren();
+  if (!value) {
+    lastSync.textContent = "Never synced";
+    return;
+  }
+
+  lastSync.append(document.createTextNode("Last sync: "));
+  const time = document.createElement("time");
+  time.dateTime = value;
+  time.textContent = formatTimestamp(value);
+  lastSync.append(time);
+}
+
+function openDialog(dialog) {
+  if (typeof dialog.show === "function") {
+    dialog.show();
+  } else {
+    dialog.open = true;
+  }
+}
+
+function closeDialog(dialog) {
+  if (typeof dialog.close === "function") {
+    dialog.close();
+  } else {
+    dialog.open = false;
+  }
+}
+
+function setFieldError(message) {
+  const error = document.getElementById("new-playlist-error");
+  if (!error) return;
+  error.textContent = message || "";
+  error.hidden = !message;
+}
+
+function initNewPlaylistDialog() {
+  const dialog = document.getElementById("new-playlist-dialog");
+  const form = document.getElementById("new-playlist-form");
+  const titleField = document.getElementById("new-playlist-title");
+  const createButton = document.getElementById("new-playlist-create");
+  const cancelButton = document.getElementById("new-playlist-cancel");
+  if (!dialog || !form || !titleField || !createButton) return;
+
+  const open = () => {
+    form.reset();
+    titleField.value = "";
+    setFieldError("");
+    createButton.disabled = false;
+    createButton.textContent = "Create";
+    openDialog(dialog);
+    window.requestAnimationFrame(() => titleField.focus?.());
+  };
+
+  document.getElementById("new-playlist-button")?.addEventListener("click", open);
+  document.querySelectorAll("[data-open-new-playlist]").forEach((button) => {
+    button.addEventListener("click", open);
+  });
+
+  cancelButton?.addEventListener("click", () => closeDialog(dialog));
+
+  createButton.addEventListener("click", (event) => {
+    event.preventDefault();
+    form.requestSubmit();
+  });
+
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const title = (titleField.value || "").trim();
+    if (!title) {
+      setFieldError("Enter a playlist title.");
+      titleField.focus?.();
+      return;
+    }
+
+    setFieldError("");
+    createButton.disabled = true;
+    createButton.textContent = "Creating…";
+    try {
+      const created = await apiFetch(
+        document.body.dataset.createPlaylistUrl || "/api/playlists",
+        { method: "POST", body: JSON.stringify({ title }) },
+      );
+      closeDialog(dialog);
+      showSnackbar(`Created “${created?.title || title}”.`);
+      window.location.reload();
+    } catch (error) {
+      setFieldError(error.message);
+      showError(error.message);
+    } finally {
+      createButton.disabled = false;
+      createButton.textContent = "Create";
+    }
+  });
+}
+
+function initSyncButton() {
+  const button = document.getElementById("sync-button");
+  const label = document.getElementById("sync-label");
+  const progress = document.getElementById("sync-progress");
+  const banner = document.getElementById("sync-error");
+  if (!button) return;
+
+  const setBusy = (busy) => {
+    button.disabled = busy;
+    if (label) label.textContent = busy ? "Syncing…" : "Sync now";
+    if (progress) progress.hidden = !busy;
+  };
+
+  button.addEventListener("click", async () => {
+    if (button.disabled) return;
+    clearBanner(banner);
+    setBusy(true);
+    try {
+      const summary = await apiFetch(document.body.dataset.syncUrl || "/api/sync", {
+        method: "POST",
+      });
+      setLastSync(summary?.last_sync_at);
+      showSnackbar("Sync complete.");
+      document.dispatchEvent(new CustomEvent("app:sync-complete", { detail: summary }));
+      if (document.body.dataset.reloadAfterSync === "true") {
+        window.setTimeout(() => window.location.reload(), 400);
+      }
+    } catch (error) {
+      showBanner(banner, error.message);
+      showError(error.message);
+    } finally {
+      setBusy(false);
+    }
+  });
+}
+
+function initSearchForm() {
+  const form = document.getElementById("global-search-form");
+  const input = document.getElementById("global-search-input");
+  if (!form || !input) return;
+
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const target = new URL(form.action, window.location.href);
+    const q = (input.value || "").trim();
+    if (q) {
+      target.searchParams.set("q", q);
+    } else {
+      target.searchParams.delete("q");
+    }
+    window.location.assign(target.toString());
+  });
+}
+
+export const App = {
+  apiFetch,
+  clearBanner,
+  formatTimestamp,
+  showBanner,
+  showError,
+  showSnackbar,
+};
+
+window.App = App;
+initNewPlaylistDialog();
+initSyncButton();
+initSearchForm();

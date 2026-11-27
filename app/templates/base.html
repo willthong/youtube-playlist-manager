@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{% block title %}YouTube Playlist Manager{% endblock %}</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/app.css') }}">
+    <script type="importmap">
+      {
+        "imports": {
+          "@material/web/": {{ url_for('static', filename='vendor/@material/web/')|tojson }},
+          "lit": {{ url_for('static', filename='vendor/lit/index.js')|tojson }},
+          "lit/": {{ url_for('static', filename='vendor/lit/')|tojson }},
+          "lit-element/": {{ url_for('static', filename='vendor/lit-element/')|tojson }},
+          "lit-html": {{ url_for('static', filename='vendor/lit-html/lit-html.js')|tojson }},
+          "lit-html/": {{ url_for('static', filename='vendor/lit-html/')|tojson }},
+          "@lit/reactive-element": {{ url_for('static', filename='vendor/@lit/reactive-element/reactive-element.js')|tojson }},
+          "@lit/reactive-element/": {{ url_for('static', filename='vendor/@lit/reactive-element/')|tojson }},
+          "tslib": {{ url_for('static', filename='vendor/tslib/modules/index.js')|tojson }}
+        }
+      }
+    </script>
+  </head>
+  <body
+    data-create-playlist-url="/api/playlists"
+    data-sync-url="/api/sync"
+    data-reload-after-sync="true"
+  >
+    <div class="app-shell">
+      <aside class="sidebar" aria-label="Playlists and actions">
+        <a class="brand" href="{{ url_for('main.index') }}">YouTube Playlist Manager</a>
+
+        <form
+          id="global-search-form"
+          class="global-search"
+          action="{{ url_for('main.search') }}"
+          method="get"
+          role="search"
+        >
+          <md-outlined-text-field
+            id="global-search-input"
+            name="q"
+            label="Search videos"
+            value="{{ q }}"
+          ></md-outlined-text-field>
+          <button class="search-submit" type="submit">Search</button>
+        </form>
+
+        <nav class="playlist-nav" aria-label="Playlists">
+          <h2>Playlists</h2>
+          {% if playlists %}
+          <ul>
+            {% for playlist in playlists %}
+            <li>
+              <a
+                href="{{ url_for('main.playlist_view', playlist_id=playlist.id) }}"
+                class="playlist-link{% if active_playlist_id == playlist.id %} is-active{% endif %}"
+                {% if active_playlist_id == playlist.id %}aria-current="page"{% endif %}
+              >
+                <span class="playlist-title">{{ playlist.title or 'Untitled playlist' }}</span>
+                <span class="playlist-count">{{ playlist.video_count }}</span>
+              </a>
+            </li>
+            {% endfor %}
+          </ul>
+          {% else %}
+          <p class="sidebar-empty">No playlists yet.</p>
+          {% endif %}
+        </nav>
+
+        <div class="sidebar-actions">
+          <md-filled-button id="new-playlist-button" type="button">New playlist</md-filled-button>
+
+          <div class="sync-panel">
+            <md-filled-tonal-button id="sync-button" type="button">
+              <md-circular-progress
+                id="sync-progress"
+                slot="icon"
+                indeterminate
+                hidden
+              ></md-circular-progress>
+              <span id="sync-label">Sync now</span>
+            </md-filled-tonal-button>
+            <p id="last-sync" class="last-sync" data-iso="{{ last_sync_at or '' }}">
+              {% if last_sync_at %}
+              Last sync: <time datetime="{{ last_sync_at }}">{{ last_sync_at }}</time>
+              {% else %}
+              Never synced
+              {% endif %}
+            </p>
+            <div id="sync-error" class="banner banner-error" role="alert" hidden></div>
+          </div>
+        </div>
+
+        <nav class="secondary-nav" aria-label="Other views">
+          <a
+            href="{{ url_for('main.search') }}"
+            class="secondary-link{% if active_view == 'search' %} is-active{% endif %}"
+            {% if active_view == 'search' %}aria-current="page"{% endif %}
+          >Search</a>
+          <a
+            href="{{ url_for('main.orphaned') }}"
+            class="secondary-link{% if active_view == 'orphaned' %} is-active{% endif %}"
+            {% if active_view == 'orphaned' %}aria-current="page"{% endif %}
+          >Orphaned videos</a>
+        </nav>
+      </aside>
+
+      <main id="main-content" class="main-content" tabindex="-1">
+        {% block main %}{% endblock %}
+      </main>
+    </div>
+
+    <div id="snackbar" class="snackbar" role="status" aria-live="polite" hidden></div>
+
+    <md-dialog id="new-playlist-dialog" aria-label="New playlist">
+      <div slot="headline">New playlist</div>
+      <form id="new-playlist-form" slot="content" novalidate>
+        <md-outlined-text-field
+          id="new-playlist-title"
+          name="title"
+          label="Playlist title"
+          maxlength="150"
+          required
+        ></md-outlined-text-field>
+        <p id="new-playlist-error" class="field-error" role="alert" hidden></p>
+      </form>
+      <div slot="actions">
+        <md-text-button id="new-playlist-cancel" type="button">Cancel</md-text-button>
+        <md-filled-button id="new-playlist-create" type="submit">Create</md-filled-button>
+      </div>
+    </md-dialog>
+
+    <script type="module" src="{{ url_for('static', filename='js/app.js') }}"></script>
+  </body>
+</html>

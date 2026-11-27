@@ -1,0 +1,7 @@
+{% extends "base.html" %}
+
+{% block title %}{{ playlist.title or 'Untitled playlist' }} · YouTube Playlist Manager{% endblock %}
+
+{% block main %}
+  {% include "_playlist_panel.html" %}
+{% endblock %}

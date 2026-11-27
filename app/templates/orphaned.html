@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+
+{% block title %}Orphaned videos · YouTube Playlist Manager{% endblock %}
+
+{% block main %}
+  <header class="page-header">
+    <p class="eyebrow">Local library</p>
+    <h1>Orphaned videos</h1>
+  </header>
+
+  <section class="placeholder-card" aria-labelledby="orphaned-placeholder-title">
+    <h2 id="orphaned-placeholder-title">Videos without a playlist</h2>
+    <p>
+      Videos that lost every playlist membership keep their row and notes. The
+      orphaned-video list with inline notes arrives in issue #12.
+    </p>
+  </section>
+{% endblock %}

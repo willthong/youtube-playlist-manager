@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
-from flask import Blueprint
+from typing import Any
 
+from flask import Blueprint, abort, render_template, request
+
+from app import playlists as playlist_repository
+from app import sync
 from app.auth import login_required
+from app.db import get_db
 
 bp = Blueprint("main", __name__)
 
@@ -18,5 +23,69 @@ def healthz() -> tuple[dict[str, str], int]:
 @bp.get("/")
 @login_required
 def index() -> str:
-    """Placeholder landing page until the UI lands; requires consent."""
-    return "<h1>YouTube Playlist Manager</h1><p>Under construction.</p>"
+    """Show the first playlist, or the onboarding empty state."""
+    conn = get_db()
+    playlists = playlist_repository.list_playlists(conn)
+    playlist = playlists[0] if playlists else None
+    return _render(
+        "index.html",
+        playlists=playlists,
+        playlist=playlist,
+        active_playlist_id=playlist["id"] if playlist is not None else None,
+    )
+
+
+@bp.get("/playlists/<string:playlist_id>")
+@login_required
+def playlist_view(playlist_id: str) -> str:
+    """Render one playlist's main panel (issue #11 fills in the table)."""
+    conn = get_db()
+    playlist = playlist_repository.get_playlist(conn, playlist_id)
+    if playlist is None:
+        abort(404)
+    return _render(
+        "playlist.html",
+        playlist=playlist,
+        active_playlist_id=playlist_id,
+    )
+
+
+@bp.get("/search")
+@login_required
+def search() -> str:
+    """Search page shell; issue #12 renders the results here."""
+    return _render(
+        "search.html",
+        active_view="search",
+        q=request.args.get("q", ""),
+    )
+
+
+@bp.get("/orphaned")
+@login_required
+def orphaned() -> str:
+    """Orphaned videos page shell; issue #12 renders the list here."""
+    return _render("orphaned.html", active_view="orphaned")
+
+
+def _render(
+    template: str,
+    *,
+    active_playlist_id: str | None = None,
+    active_view: str | None = None,
+    playlists: list[dict[str, Any]] | None = None,
+    **extra: Any,
+) -> str:
+    """Render a page with the sidebar context every view needs."""
+    conn = get_db()
+    context: dict[str, Any] = {
+        "playlists": (
+            playlists if playlists is not None else playlist_repository.list_playlists(conn)
+        ),
+        "last_sync_at": sync.get_last_sync_at(conn),
+        "active_playlist_id": active_playlist_id,
+        "active_view": active_view,
+        "q": extra.pop("q", ""),
+    }
+    context.update(extra)
+    return render_template(template, **context)
