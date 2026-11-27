@@ -104,11 +104,16 @@ cp .env.example .env
 # .env.example already sets DATA_DIR=./data, which is writable locally.
 # Load .env into your shell; this project does not bundle python-dotenv.
 set -a; . ./.env; set +a
-uv run flask --app app run
+uv run python -m app
 ```
 
-Open <http://localhost:8000>. The SQLite file is created at `./data/app.db`
-(or at `DATABASE_PATH` if you set it).
+Open <http://localhost:8000>. `python -m app` (the same entry point the
+container uses) binds `HOST`/`PORT`, which default to `0.0.0.0:8000`, so
+changing `PORT` in `.env` is enough. The SQLite file is created at
+`./data/app.db` (or at `DATABASE_PATH` if you set it).
+
+`uv run flask --app app run` also works, but Flask's own dev CLI defaults to
+`127.0.0.1:5000`; pass `--host "$HOST" --port "$PORT"` if you use it.
 
 Tests and linting:
 

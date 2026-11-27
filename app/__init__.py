@@ -42,12 +42,3 @@ def create_app(config: dict[str, object] | None = None) -> Flask:
     # registration has put their rules on the URL map.
     document_auth_routes(app)
     return app
-
-
-def _configure_flask_cli() -> None:
-    """Make ``flask --app app run`` bind 0.0.0.0 on $PORT (default 8000)."""
-    os.environ.setdefault("FLASK_RUN_HOST", os.environ.get("HOST", DEFAULT_HOST))
-    os.environ.setdefault("FLASK_RUN_PORT", os.environ.get("PORT", str(DEFAULT_PORT)))
-
-
-_configure_flask_cli()
