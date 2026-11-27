@@ -91,7 +91,6 @@
               Never synced
               {% endif %}
             </p>
-            <div id="sync-error" class="banner banner-error" role="alert" hidden></div>
           </div>
         </div>
 
@@ -112,6 +111,17 @@
       <main id="main-content" class="main-content" tabindex="-1">
         {% block main %}{% endblock %}
       </main>
+    </div>
+
+    <div
+      id="app-error-banner"
+      class="banner banner-error app-error-banner"
+      role="alert"
+      aria-atomic="true"
+      hidden
+    >
+      <span id="app-error-message" data-app-error-message></span>
+      <md-text-button id="app-error-dismiss" type="button">Dismiss</md-text-button>
     </div>
 
     <div id="snackbar" class="snackbar" role="status" aria-live="polite" hidden></div>

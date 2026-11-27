@@ -187,3 +187,75 @@ def test_upstream_failure_returns_structured_502_and_rolls_back(
     # The playlist insert happened before videos.list failed, then rolled back.
     assert _snapshot(db_path) == dict.fromkeys(TABLES, 0)
     assert _last_sync_at(db_path) is None
+
+
+def test_sync_quota_failure_returns_structured_502_and_rolls_back(
+    db_path: Path,
+    youtube_http_error: Callable[..., HttpError],
+) -> None:
+    fake = FailingYouTubeAPI(
+        youtube_http_error(
+            403,
+            "quota exceeded",
+            youtube_reason="quotaExceeded",
+            youtube_status="RESOURCE_EXHAUSTED",
+        )
+    )
+    fake.add_playlist("p1", "One")
+    fake.add_video("v1")
+    fake.add_to_playlist("p1", "v1")
+    client = _make_app(db_path, fake).test_client()
+
+    response = client.post("/api/sync")
+
+    assert response.status_code == 502
+    body = response.get_json()
+    assert body["error"] == "youtube_error"
+    assert "quota" in body["message"].lower()
+    assert body["details"]["quota"] is True
+    assert _snapshot(db_path) == dict.fromkeys(TABLES, 0)
+    assert _last_sync_at(db_path) is None
+
+
+def test_failed_mutation_stays_local_then_next_sync_reconciles_to_remote(
+    app: Flask,
+    client: FlaskClient,
+    db_path: Path,
+    fake: FakeYouTubeAPI,
+    youtube_http_error: Callable[..., HttpError],
+) -> None:
+    fake.add_playlist("p1", "One")
+    fake.add_playlist("p2", "Two")
+    for video_id in ("v1", "v2", "v3"):
+        fake.add_video(video_id)
+    fake.set_playlist_items("p1", ["v1", "v2"])
+    fake.set_playlist_items("p2", ["v2"])
+    with app.app_context():
+        sync.sync_all(fake)
+
+    before = _memberships(db_path)
+    fake.insert_item_error = youtube_http_error(
+        403,
+        "quota exceeded",
+        youtube_reason="quotaExceeded",
+        youtube_status="RESOURCE_EXHAUSTED",
+    )
+
+    failed = client.post("/api/videos/v1/copy", json={"to_playlist_id": "p2"})
+
+    assert failed.status_code == 502
+    assert "quota" in failed.get_json()["message"].lower()
+    assert _memberships(db_path) == before
+    assert fake.items["p1"] == ["v1", "v2"]
+    assert fake.items["p2"] == ["v2"]
+
+    # YouTube truth changes independently; the next sync must win over the
+    # failed local mutation and mirror the remote playlists exactly.
+    fake.insert_item_error = None
+    fake.set_playlist_items("p1", ["v2"])
+    fake.set_playlist_items("p2", ["v2", "v3"])
+
+    synced = client.post("/api/sync")
+
+    assert synced.status_code == 200
+    assert _memberships(db_path) == [("p1", "v2", 0), ("p2", "v2", 0), ("p2", "v3", 1)]

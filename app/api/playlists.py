@@ -11,12 +11,11 @@ from collections.abc import Callable
 from typing import Any
 
 from flask_smorest import Blueprint
-from googleapiclient.errors import HttpError
 from marshmallow import Schema, fields, validate
 
 from app import playlists as repository
 from app.api.deps import get_youtube_client, require_refresh_token
-from app.api.errors import invalid_request, not_found, youtube_failure
+from app.api.errors import invalid_request, not_found, youtube_call
 from app.db import get_db
 
 bp = Blueprint("playlists", __name__, url_prefix="/playlists")
@@ -110,8 +109,5 @@ def delete_playlist(playlist_id: str) -> dict[str, Any]:
 
 
 def _push(call: Callable[[], Any]) -> Any:
-    """Run a YouTube mutation, translating upstream failures into a 502."""
-    try:
-        return call()
-    except (HttpError, OSError) as exc:
-        raise youtube_failure(exc) from exc
+    """Run a YouTube call, translating upstream failures into a 502."""
+    return youtube_call(call)

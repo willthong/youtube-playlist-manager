@@ -11,4 +11,12 @@ Data API), and keep a one-sentence note per video that lives only in this app.
 - Material Web components, server-rendered (Jinja) UI
 - Docker + Docker Compose
 
+## Error handling
+
+YouTube failures return a structured JSON error (`502 youtube_error`) with
+YouTube's own message and reason in `details`. The UI shows a dismissible,
+non-blocking app banner. There is no retry queue in v1: a failed mutation is not
+saved locally, and the next successful sync reconciles the UI back to YouTube
+truth.
+
 > Under construction — see the issue tracker for the build plan.

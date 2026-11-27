@@ -213,6 +213,27 @@ a {
   background: var(--md-sys-color-error-container);
 }
 
+.app-error-banner {
+  position: fixed;
+  top: 1rem;
+  left: 50%;
+  z-index: 30;
+  display: flex;
+  gap: 0.75rem;
+  align-items: center;
+  width: min(48rem, calc(100vw - 2rem));
+  box-shadow: var(--shadow);
+  transform: translateX(-50%);
+}
+
+.app-error-banner #app-error-message {
+  flex: 1;
+}
+
+.app-error-banner md-text-button {
+  flex: none;
+}
+
 .secondary-nav {
   display: grid;
   gap: 0.2rem;

@@ -39,14 +39,18 @@ def youtube_http_error() -> Callable[..., HttpError]:
         status: int = 503,
         message: str = "backend down",
         reason: str = "Service Unavailable",
+        *,
+        youtube_reason: str = "backendError",
+        youtube_status: str | None = None,
     ) -> HttpError:
-        content = {
-            "error": {
-                "code": status,
-                "message": message,
-                "errors": [{"reason": "backendError", "message": message}],
-            }
+        error = {
+            "code": status,
+            "message": message,
+            "errors": [{"reason": youtube_reason, "message": message}],
         }
+        if youtube_status is not None:
+            error["status"] = youtube_status
+        content = {"error": error}
         response = SimpleNamespace(status=status, reason=reason)
         return HttpError(response, json.dumps(content).encode())
 

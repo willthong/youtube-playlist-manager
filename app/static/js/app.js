@@ -6,7 +6,7 @@ import "@material/web/textfield/outlined-text-field.js";
 import "@material/web/progress/circular-progress.js";
 
 const SNACKBAR_TIMEOUT_MS = 5000;
-const ERROR_TIMEOUT_MS = 8000;
+const APP_ERROR_BANNER_ID = "app-error-banner";
 
 let snackbarTimer = 0;
 
@@ -47,6 +47,9 @@ export async function apiFetch(url, options = {}) {
     const message = payload?.message || `Request failed (${response.status})`;
     throw new ApiError(message, response.status, payload);
   }
+
+  // A successful action is the moment to reconcile the UI with reality.
+  clearAppError();
   return payload;
 }
 
@@ -54,6 +57,7 @@ export function showSnackbar(message, { tone = "info", timeout = SNACKBAR_TIMEOU
   const snackbar = document.getElementById("snackbar");
   if (!snackbar) return;
 
+  if (tone !== "error") clearAppError();
   window.clearTimeout(snackbarTimer);
   snackbar.textContent = message;
   snackbar.dataset.tone = tone;
@@ -65,8 +69,59 @@ export function showSnackbar(message, { tone = "info", timeout = SNACKBAR_TIMEOU
   }
 }
 
-export function showError(message) {
-  showSnackbar(message, { tone: "error", timeout: ERROR_TIMEOUT_MS });
+function errorDetail(error) {
+  const payload = error && typeof error === "object" ? error.payload : null;
+  const details = payload?.details;
+  if (!details || typeof details !== "object") return "";
+
+  const parts = [];
+  if (details.quota) parts.push("YouTube quota exhausted");
+  if (details.youtube_status) parts.push(String(details.youtube_status));
+
+  const errors = Array.isArray(details.detail) ? details.detail : [];
+  for (const item of errors) {
+    if (!item || typeof item !== "object") continue;
+    const reason = item.reason ? String(item.reason) : "";
+    const message = item.message ? String(item.message) : "";
+    if (reason && !parts.includes(reason)) parts.push(reason);
+    if (message && message !== payload.message && !parts.includes(message)) {
+      parts.push(message);
+    }
+  }
+
+  if (details.rollback?.error) {
+    parts.push(`rollback failed: ${details.rollback.error}`);
+  }
+  return parts.join(" — ");
+}
+
+/** Show a non-blocking app-level error banner (never a full-page error). */
+export function showAppError(message) {
+  const banner = document.getElementById(APP_ERROR_BANNER_ID);
+  if (!banner) return;
+  const text = banner.querySelector("[data-app-error-message]");
+  if (text) {
+    text.textContent = message;
+  } else {
+    banner.textContent = message;
+  }
+  banner.hidden = false;
+}
+
+export function clearAppError() {
+  const banner = document.getElementById(APP_ERROR_BANNER_ID);
+  if (!banner) return;
+  const text = banner.querySelector("[data-app-error-message]");
+  if (text) text.textContent = "";
+  banner.hidden = true;
+}
+
+export function showError(errorOrMessage) {
+  const message =
+    (typeof errorOrMessage === "string" ? errorOrMessage : errorOrMessage?.message) ||
+    "Something went wrong.";
+  const detail = typeof errorOrMessage === "string" ? "" : errorDetail(errorOrMessage);
+  showAppError(detail && !message.includes(detail) ? `${message} (${detail})` : message);
 }
 
 export function showBanner(elementOrSelector, message) {
@@ -193,7 +248,7 @@ function initNewPlaylistDialog() {
       window.location.reload();
     } catch (error) {
       setFieldError(error.message);
-      showError(error.message);
+      showError(error);
     } finally {
       createButton.disabled = false;
       createButton.textContent = "Create";
@@ -205,7 +260,6 @@ function initSyncButton() {
   const button = document.getElementById("sync-button");
   const label = document.getElementById("sync-label");
   const progress = document.getElementById("sync-progress");
-  const banner = document.getElementById("sync-error");
   if (!button) return;
 
   const setBusy = (busy) => {
@@ -216,7 +270,6 @@ function initSyncButton() {
 
   button.addEventListener("click", async () => {
     if (button.disabled) return;
-    clearBanner(banner);
     setBusy(true);
     try {
       const summary = await apiFetch(document.body.dataset.syncUrl || "/api/sync", {
@@ -229,12 +282,15 @@ function initSyncButton() {
         window.setTimeout(() => window.location.reload(), 400);
       }
     } catch (error) {
-      showBanner(banner, error.message);
-      showError(error.message);
+      showError(error);
     } finally {
       setBusy(false);
     }
   });
+}
+
+function initAppErrorBanner() {
+  document.getElementById("app-error-dismiss")?.addEventListener("click", clearAppError);
 }
 
 function initSearchForm() {
@@ -257,16 +313,19 @@ function initSearchForm() {
 
 export const App = {
   apiFetch,
+  clearAppError,
   clearBanner,
   closeDialog,
   formatTimestamp,
   openDialog,
+  showAppError,
   showBanner,
   showError,
   showSnackbar,
 };
 
 window.App = App;
+initAppErrorBanner();
 initNewPlaylistDialog();
 initSyncButton();
 initSearchForm();

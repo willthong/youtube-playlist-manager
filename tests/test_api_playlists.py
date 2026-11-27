@@ -148,6 +148,56 @@ def test_create_failure_returns_502_and_leaves_local_state_unchanged(
     assert fake.created_titles == []
 
 
+def test_create_quota_failure_returns_502_with_quota_message_and_no_playlist(
+    client: FlaskClient,
+    db_path: Path,
+    fake: FakeYouTubeAPI,
+    youtube_http_error: Callable[..., HttpError],
+) -> None:
+    fake.create_error = youtube_http_error(
+        403,
+        "quota exceeded",
+        youtube_reason="quotaExceeded",
+        youtube_status="RESOURCE_EXHAUSTED",
+    )
+
+    response = client.post("/api/playlists", json={"title": "Never created"})
+
+    assert response.status_code == 502
+    body = response.get_json()
+    assert body["error"] == "youtube_error"
+    assert "quota" in body["message"].lower()
+    assert body["details"]["quota"] is True
+    assert body["details"]["detail"][0]["reason"] == "quotaExceeded"
+    assert _playlist_ids(db_path) == []
+    assert fake.created_titles == []
+
+
+def test_delete_quota_failure_returns_502_and_keeps_playlist(
+    client: FlaskClient,
+    db_path: Path,
+    fake: FakeYouTubeAPI,
+    youtube_http_error: Callable[..., HttpError],
+) -> None:
+    playlist_id = client.post("/api/playlists", json={"title": "Keep me"}).get_json()["id"]
+    fake.delete_error = youtube_http_error(
+        403,
+        "quota exceeded",
+        youtube_reason="quotaExceeded",
+        youtube_status="RESOURCE_EXHAUSTED",
+    )
+
+    response = client.delete(f"/api/playlists/{playlist_id}")
+
+    assert response.status_code == 502
+    body = response.get_json()
+    assert body["error"] == "youtube_error"
+    assert "quota" in body["message"].lower()
+    assert body["details"]["quota"] is True
+    assert _playlist_ids(db_path) == [playlist_id]
+    assert playlist_id in fake.playlists
+
+
 def test_delete_failure_returns_502_and_keeps_playlist(
     client: FlaskClient,
     db_path: Path,

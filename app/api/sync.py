@@ -11,12 +11,10 @@ from __future__ import annotations
 from typing import Any
 
 from flask_smorest import Blueprint
-from google.auth.exceptions import GoogleAuthError
-from googleapiclient.errors import HttpError
 from marshmallow import Schema, fields
 
 from app.api.deps import get_youtube_client, require_refresh_token
-from app.api.errors import youtube_failure
+from app.api.errors import youtube_call
 from app.sync import sync_all
 
 bp = Blueprint("sync", __name__, url_prefix="/sync")
@@ -49,7 +47,4 @@ def trigger_sync() -> dict[str, Any]:
     call is reported as a structured 502 and the engine's transaction is rolled
     back, so no partial sync is ever committed.
     """
-    try:
-        return sync_all(get_youtube_client())
-    except (HttpError, OSError, GoogleAuthError) as exc:
-        raise youtube_failure(exc) from exc
+    return youtube_call(lambda: sync_all(get_youtube_client()))

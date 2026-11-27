@@ -223,7 +223,7 @@ function initPlaylistTable(table) {
         .forEach((row) => tbody.insertBefore(row, anchor));
       renumberRows();
       updateEmptyState();
-      showError(error.message);
+      showError(error);
     } finally {
       reorderBusy = false;
     }
@@ -288,7 +288,7 @@ function initPlaylistTable(table) {
           showSnackbar("Copied to playlist.");
         }
       } catch (error) {
-        showError(error.message);
+        showError(error);
       }
     });
   });
@@ -375,7 +375,7 @@ function initPlaylistTable(table) {
       }
       clearSelection();
     } catch (error) {
-      showError(error.message);
+      showError(error);
       window.setTimeout(() => window.location.reload(), 1200);
     } finally {
       bulkBusy = false;
@@ -399,7 +399,7 @@ function initPlaylistTable(table) {
       updateSidebarCount(playlistId, -1);
       showSnackbar("Removed from playlist.");
     } catch (error) {
-      showError(error.message);
+      showError(error);
       window.setTimeout(() => window.location.reload(), 1200);
     } finally {
       button.disabled = false;

@@ -185,7 +185,7 @@ async function applyFilters() {
     url.search = params.toString();
     window.history.replaceState({}, "", url);
   } catch (error) {
-    showError(error.message);
+    showError(error);
   } finally {
     setBusy(false);
   }

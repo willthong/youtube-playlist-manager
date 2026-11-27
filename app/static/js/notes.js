@@ -1,4 +1,4 @@
-import { apiFetch } from "./app.js";
+import { apiFetch, showError } from "./app.js";
 
 /** Longest note the API and the schema accept. */
 export const NOTE_MAX_LENGTH = 1000;
@@ -69,6 +69,7 @@ export function initNoteField(field) {
       setStatus(field, "Saved", "saved");
     } catch (error) {
       setStatus(field, error.message || "Could not save the note.", "error");
+      showError(error);
     } finally {
       saving = false;
       if (queued) {

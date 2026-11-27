@@ -159,6 +159,34 @@ def test_copy_failure_returns_502_and_leaves_local_state_unchanged(
     assert fake.items == before_items
 
 
+def test_copy_quota_failure_returns_502_and_leaves_local_state_unchanged(
+    app: Flask,
+    client: FlaskClient,
+    db_path: Path,
+    fake: FakeYouTubeAPI,
+    youtube_http_error: Callable[..., HttpError],
+) -> None:
+    _seed(app, fake)
+    before_memberships = _memberships(db_path)
+    before_items = {playlist_id: list(ids) for playlist_id, ids in fake.items.items()}
+    fake.insert_item_error = youtube_http_error(
+        403,
+        "quota exceeded",
+        youtube_reason="quotaExceeded",
+        youtube_status="RESOURCE_EXHAUSTED",
+    )
+
+    response = client.post("/api/videos/v1/copy", json={"to_playlist_id": "p2"})
+
+    assert response.status_code == 502
+    body = response.get_json()
+    assert body["error"] == "youtube_error"
+    assert "quota" in body["message"].lower()
+    assert body["details"]["quota"] is True
+    assert _memberships(db_path) == before_memberships
+    assert fake.items == before_items
+
+
 def test_move_inserts_then_deletes_on_both_sides(
     app: Flask,
     client: FlaskClient,
@@ -210,6 +238,38 @@ def test_move_destination_insert_failure_leaves_everything_unchanged(
     body = response.get_json()
     assert body["error"] == "youtube_error"
     assert body["details"]["status"] == 503
+    assert _memberships(db_path) == before_memberships
+    assert fake.items == before_items
+    assert fake.deleted_items == []
+
+
+def test_move_quota_failure_leaves_everything_unchanged(
+    app: Flask,
+    client: FlaskClient,
+    db_path: Path,
+    fake: FakeYouTubeAPI,
+    youtube_http_error: Callable[..., HttpError],
+) -> None:
+    _seed(app, fake)
+    before_memberships = _memberships(db_path)
+    before_items = {playlist_id: list(ids) for playlist_id, ids in fake.items.items()}
+    fake.insert_item_error = youtube_http_error(
+        403,
+        "quota exceeded",
+        youtube_reason="quotaExceeded",
+        youtube_status="RESOURCE_EXHAUSTED",
+    )
+
+    response = client.post(
+        "/api/videos/v1/move",
+        json={"from_playlist_id": "p1", "to_playlist_id": "p2"},
+    )
+
+    assert response.status_code == 502
+    body = response.get_json()
+    assert body["error"] == "youtube_error"
+    assert "quota" in body["message"].lower()
+    assert body["details"]["quota"] is True
     assert _memberships(db_path) == before_memberships
     assert fake.items == before_items
     assert fake.deleted_items == []
@@ -345,6 +405,33 @@ def test_remove_failure_returns_502_and_keeps_membership(
     assert fake.items["p1"] == ["v1", "v2", "v3"]
 
 
+def test_remove_quota_failure_returns_502_and_keeps_membership(
+    app: Flask,
+    client: FlaskClient,
+    db_path: Path,
+    fake: FakeYouTubeAPI,
+    youtube_http_error: Callable[..., HttpError],
+) -> None:
+    _seed(app, fake)
+    before = _memberships(db_path)
+    fake.delete_item_error = youtube_http_error(
+        403,
+        "quota exceeded",
+        youtube_reason="quotaExceeded",
+        youtube_status="RESOURCE_EXHAUSTED",
+    )
+
+    response = client.delete("/api/playlists/p1/videos/v2")
+
+    assert response.status_code == 502
+    body = response.get_json()
+    assert body["error"] == "youtube_error"
+    assert "quota" in body["message"].lower()
+    assert body["details"]["quota"] is True
+    assert _memberships(db_path) == before
+    assert fake.items["p1"] == ["v1", "v2", "v3"]
+
+
 def test_reorder_updates_positions_on_both_sides(
     app: Flask,
     client: FlaskClient,
@@ -368,6 +455,33 @@ def test_reorder_updates_positions_on_both_sides(
         ("p2", "v2", 0),
     ]
     assert fake.updated_items == [("p1", "v3", 0)]
+
+
+def test_reorder_quota_failure_returns_502_and_keeps_positions(
+    app: Flask,
+    client: FlaskClient,
+    db_path: Path,
+    fake: FakeYouTubeAPI,
+    youtube_http_error: Callable[..., HttpError],
+) -> None:
+    _seed(app, fake)
+    before = _memberships(db_path)
+    fake.update_item_error = youtube_http_error(
+        403,
+        "quota exceeded",
+        youtube_reason="quotaExceeded",
+        youtube_status="RESOURCE_EXHAUSTED",
+    )
+
+    response = client.patch("/api/playlists/p1/videos/v3", json={"position": 0})
+
+    assert response.status_code == 502
+    body = response.get_json()
+    assert body["error"] == "youtube_error"
+    assert "quota" in body["message"].lower()
+    assert body["details"]["quota"] is True
+    assert _memberships(db_path) == before
+    assert fake.items["p1"] == ["v1", "v2", "v3"]
 
 
 def test_reorder_failure_returns_502_and_keeps_positions(

@@ -14,7 +14,6 @@ from http import HTTPStatus
 from typing import Any
 
 from flask_smorest import Blueprint
-from googleapiclient.errors import HttpError
 from marshmallow import Schema, fields, validate
 
 from app import playlists as repository
@@ -24,8 +23,7 @@ from app.api.errors import (
     APIError,
     invalid_request,
     not_found,
-    youtube_error_details,
-    youtube_failure,
+    youtube_call,
 )
 from app.db import get_db
 from app.youtube_api import PlaylistItemNotFoundError, YouTubeAPI
@@ -139,7 +137,7 @@ def move_video(payload: dict[str, Any], video_id: str) -> dict[str, Any]:
     if repository.get_membership(conn, from_playlist_id, video_id) is None:
         raise not_found(f"Video {video_id} is not in playlist {from_playlist_id}")
 
-    client = get_youtube_client()
+    client = _push(get_youtube_client)
     existing_destination = repository.get_membership(conn, to_playlist_id, video_id)
     inserted = existing_destination is None
     position = existing_destination["position"] if existing_destination is not None else None
@@ -197,7 +195,7 @@ def remove_video(playlist_id: str, video_id: str) -> dict[str, Any]:
     if repository.get_membership(conn, playlist_id, video_id) is None:
         raise not_found(f"Video {video_id} is not in playlist {playlist_id}")
 
-    client = get_youtube_client()
+    client = _push(get_youtube_client)
     _push(lambda: client.delete_playlist_item(playlist_id, video_id))
 
     try:
@@ -232,7 +230,7 @@ def reorder_video(
         raise not_found(f"Video {video_id} is not in playlist {playlist_id}")
 
     position = payload["position"]
-    client = get_youtube_client()
+    client = _push(get_youtube_client)
     _push(lambda: client.update_playlist_item(playlist_id, video_id, position))
 
     try:
@@ -295,15 +293,15 @@ def _rollback_destination(
     if not inserted:
         return
     try:
-        client.delete_playlist_item(playlist_id, video_id)
+        youtube_call(lambda: client.delete_playlist_item(playlist_id, video_id))
     except PlaylistItemNotFoundError:
         # The item is already gone, so there is nothing left to compensate.
         return
-    except (HttpError, OSError) as exc:
+    except APIError as exc:
         details = dict(original.details or {})
         details["rollback"] = {
             "error": "destination_delete_failed",
-            "details": youtube_error_details(exc),
+            "details": exc.details,
         }
         raise APIError(
             HTTPStatus.BAD_GATEWAY,
@@ -314,10 +312,8 @@ def _rollback_destination(
 
 
 def _push(call: Callable[[], Any]) -> Any:
-    """Run a YouTube mutation, translating upstream failures into structured errors."""
+    """Run a YouTube call, translating upstream failures into structured errors."""
     try:
-        return call()
+        return youtube_call(call)
     except PlaylistItemNotFoundError as exc:
         raise not_found(str(exc)) from exc
-    except (HttpError, OSError) as exc:
-        raise youtube_failure(exc) from exc

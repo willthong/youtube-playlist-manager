@@ -23,6 +23,7 @@ SIDEBAR_MARKERS = (
     'id="last-sync"',
     'id="new-playlist-dialog"',
     'id="main-content"',
+    'id="app-error-banner"',
 )
 PLAYLIST_LINK_RE = re.compile(r'<a\b[^>]*href="/playlists/(?P<id>[^"]+)"[^>]*>', re.DOTALL)
 ROW_RE = re.compile(r'<tr\b[^>]*data-video-id="(?P<id>[^"]+)"[^>]*>', re.DOTALL)
@@ -861,3 +862,54 @@ def test_library_views_reference_their_local_modules(
         served = client.get(f"/static/js/{asset}")
         assert served.status_code == 200
         assert "javascript" in served.content_type
+
+
+# -- issue #13: shared error banner and no retry queue ----------------------
+
+
+def test_base_template_exposes_a_dismissible_app_error_banner(
+    client: FlaskClient,
+) -> None:
+    html = client.get("/").get_data(as_text=True)
+
+    assert 'id="app-error-banner"' in html
+    assert 'role="alert"' in html
+    assert 'aria-atomic="true"' in html
+    assert 'id="app-error-message"' in html
+    assert 'id="app-error-dismiss"' in html
+    assert "Dismiss" in html
+    assert 'id="sync-error"' not in html
+
+    banner = html[html.index('id="app-error-banner"') :]
+    banner = banner[: banner.index("</div>")]
+    assert "hidden" in banner
+
+
+def test_app_js_routes_errors_through_the_shared_banner(
+    client: FlaskClient,
+) -> None:
+    source = client.get("/static/js/app.js").get_data(as_text=True)
+
+    assert "app-error-banner" in source
+    assert "app-error-dismiss" in source
+    assert "function showAppError" in source
+    assert "function clearAppError" in source
+    assert "clearAppError();" in source
+    # The banner writes text, never markup, so upstream messages stay escaped.
+    assert "textContent" in source
+    assert "innerHTML" not in source
+
+    sync_body = source[source.index("function initSyncButton") :]
+    sync_body = sync_body[: sync_body.index("function initAppErrorBanner")]
+    assert "showError(error)" in sync_body
+    assert "showBanner" not in sync_body
+    assert "sync-error" not in source
+
+
+def test_table_bulk_note_and_search_errors_use_the_shared_banner(
+    client: FlaskClient,
+) -> None:
+    for asset in ("playlist.js", "notes.js", "search.js"):
+        source = client.get(f"/static/js/{asset}").get_data(as_text=True)
+        assert "showError(error)" in source, asset
+        assert "showError(error.message)" not in source, asset
