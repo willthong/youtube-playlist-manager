@@ -170,6 +170,11 @@ def test_note_length_validation(
     assert accepted.status_code == 200
     assert accepted.get_json()["note"] == "x" * 1000
 
+    empty = client.put("/api/videos/v1/note", json={"note": ""})
+
+    assert empty.status_code == 200
+    assert empty.get_json()["note"] == ""
+
 
 @pytest.mark.parametrize(
     ("method", "body"),

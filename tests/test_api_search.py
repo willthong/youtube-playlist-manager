@@ -139,12 +139,29 @@ def test_filter_by_status(client: FlaskClient, seeded: Flask) -> None:
     assert _ids(payload) == ["v3"]
     assert payload["videos"][0]["status"] == "unavailable"
 
+    available = _search(client, status="available")
+
+    assert set(_ids(available)) == {"v1", "v2", "v4"}
+
 
 def test_filters_combine_with_q(client: FlaskClient, seeded: Flask) -> None:
     # "beet" matches v1, v2 and v3; p1 drops v3 and has_note drops v2.
     payload = _search(client, q="beet", playlist_id="p1", has_note="true")
 
     assert _ids(payload) == ["v1"]
+    assert payload["count"] == 1
+
+
+def test_all_filters_combine_with_q(client: FlaskClient, seeded: Flask) -> None:
+    payload = _search(
+        client,
+        q="beet",
+        playlist_id="p2",
+        has_note="true",
+        status="unavailable",
+    )
+
+    assert _ids(payload) == ["v3"]
     assert payload["count"] == 1
 
 

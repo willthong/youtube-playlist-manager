@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from app.youtube_api import PlaylistItemNotFoundError
+from app.youtube_api import BATCH_SIZE, PlaylistItemNotFoundError
 
 DEFAULT_PUBLISHED_AT = "2024-01-01T00:00:00Z"
 
@@ -39,6 +39,8 @@ class FakeYouTubeAPI:
         self.insert_item_error: Exception | None = None
         self.delete_item_error: Exception | None = None
         self.update_item_error: Exception | None = None
+        #: Set to an exception to make ``videos.list`` fail mid-sync.
+        self.videos_error: Exception | None = None
         self._playlist_counter = 0
 
     # -- scripting "what happened on YouTube" ------------------------------
@@ -189,10 +191,22 @@ class FakeYouTubeAPI:
         ]
 
     def get_videos(self, video_ids: list[str]) -> list[dict[str, Any]]:
-        """Return metadata only for ids that still exist, like ``videos.list``."""
+        """Return metadata only for ids that still exist, like ``videos.list``.
+
+        Requests are deduplicated and split at :data:`app.youtube_api.BATCH_SIZE`,
+        mirroring the real facade. ``video_batches`` records every requested
+        batch even when ``videos_error`` makes the call fail, so tests can assert
+        batching and rollback together.
+        """
         requested = list(dict.fromkeys(video_ids))
-        self.video_batches.append(requested)
-        return [self.videos[video_id] for video_id in requested if video_id in self.videos]
+        found: list[dict[str, Any]] = []
+        for start in range(0, len(requested), BATCH_SIZE):
+            batch = requested[start : start + BATCH_SIZE]
+            self.video_batches.append(batch)
+            if self.videos_error is not None:
+                raise self.videos_error
+            found.extend(self.videos[video_id] for video_id in batch if video_id in self.videos)
+        return found
 
     @staticmethod
     def _playlist_item_resource(

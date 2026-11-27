@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import socket
 import sqlite3
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -12,6 +13,28 @@ import pytest
 from googleapiclient.errors import HttpError
 
 from app import db
+
+
+@pytest.fixture(autouse=True)
+def block_network(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fail any test that attempts real network I/O.
+
+    The suite is offline by design: YouTube is always an in-memory fake and
+    OAuth refreshes are stubbed. Patching the socket primitives rather than one
+    HTTP client catches accidental calls from any library, including DNS.
+    """
+
+    def guard(*args: object, **kwargs: object) -> None:
+        raise AssertionError(
+            "network access is disabled in tests; use the fake YouTube client "
+            "or monkeypatch the transport instead"
+        )
+
+    monkeypatch.setattr(socket.socket, "connect", guard)
+    monkeypatch.setattr(socket.socket, "connect_ex", guard)
+    monkeypatch.setattr(socket, "create_connection", guard)
+    monkeypatch.setattr(socket, "getaddrinfo", guard)
+    monkeypatch.setattr(socket, "gethostbyname", guard)
 
 
 @pytest.fixture

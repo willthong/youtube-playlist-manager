@@ -546,6 +546,58 @@ def test_unknown_video_playlist_or_membership_returns_404(
     assert fake.updated_items == []
 
 
+@pytest.mark.parametrize(
+    ("method", "path", "body"),
+    (
+        ("post", "/api/videos/v1/copy", {}),
+        ("post", "/api/videos/v1/copy", {"to_playlist_id": ""}),
+        ("post", "/api/videos/v1/move", {"from_playlist_id": "p1"}),
+        ("patch", "/api/playlists/p1/videos/v1", {"position": -1}),
+        ("patch", "/api/playlists/p1/videos/v1", {}),
+    ),
+)
+def test_schema_invalid_membership_requests_return_422_without_side_effects(
+    app: Flask,
+    client: FlaskClient,
+    db_path: Path,
+    fake: FakeYouTubeAPI,
+    method: str,
+    path: str,
+    body: dict[str, object],
+) -> None:
+    _seed(app, fake)
+    before = _memberships(db_path)
+
+    response = getattr(client, method)(path, json=body)
+
+    assert response.status_code == 422
+    assert _memberships(db_path) == before
+    assert fake.inserted_items == []
+    assert fake.deleted_items == []
+    assert fake.updated_items == []
+
+
+def test_move_to_the_same_playlist_returns_structured_422(
+    app: Flask,
+    client: FlaskClient,
+    db_path: Path,
+    fake: FakeYouTubeAPI,
+) -> None:
+    _seed(app, fake)
+    before = _memberships(db_path)
+
+    response = client.post(
+        "/api/videos/v1/move",
+        json={"from_playlist_id": "p1", "to_playlist_id": "p1"},
+    )
+
+    assert response.status_code == 422
+    assert response.get_json()["error"] == "invalid_request"
+    assert _memberships(db_path) == before
+    assert fake.inserted_items == []
+    assert fake.deleted_items == []
+
+
 def test_membership_api_without_stored_token_returns_structured_401(
     db_path: Path,
     fake: FakeYouTubeAPI,

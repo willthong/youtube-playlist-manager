@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import json
 from contextlib import closing
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.parse import parse_qs, urlparse
 
 import pytest
@@ -170,3 +173,92 @@ def test_service_factory_builds_with_stored_credentials(
 def test_service_factory_without_token_raises(app: Flask) -> None:
     with app.app_context(), pytest.raises(youtube_client.MissingCredentialsError):
         youtube_client.build_youtube_service()
+
+
+def test_missing_token_yields_no_credentials(app: Flask) -> None:
+    with app.app_context():
+        assert auth.get_refresh_token() is None
+        assert youtube_client.get_credentials() is None
+
+
+def test_stored_refresh_token_survives_an_app_restart(db_path: Path) -> None:
+    config = {
+        "TESTING": True,
+        "DATABASE_PATH": str(db_path),
+        "YT_CLIENT_ID": "test-client-id",
+        "YT_CLIENT_SECRET": "test-client-secret",
+    }
+    first = create_app(config)
+    with first.app_context():
+        auth.save_refresh_token("survives-restart")
+
+    # A new app (and therefore a new database connection) stands in for a
+    # process restart: the token must come from the file, not in-memory state.
+    restarted = create_app(config)
+    with restarted.app_context():
+        assert auth.get_refresh_token() == "survives-restart"
+        credentials = youtube_client.get_credentials()
+        assert credentials is not None
+        assert credentials.refresh_token == "survives-restart"
+
+    assert restarted.test_client().get("/").status_code == 200
+
+
+class StubTokenTransport:
+    """Stand-in for ``google.auth.transport.Request`` that never opens a socket."""
+
+    def __init__(self) -> None:
+        self.calls: list[dict[str, object]] = []
+
+    def __call__(self, **kwargs: object) -> SimpleNamespace:
+        self.calls.append(kwargs)
+        return SimpleNamespace(
+            status=200,
+            data=json.dumps(
+                {
+                    "access_token": "fresh-access-token",
+                    "expires_in": 3600,
+                    "token_type": "Bearer",
+                    "scope": " ".join(auth.SCOPES),
+                }
+            ).encode(),
+        )
+
+
+def test_expired_access_token_is_refreshed_through_the_token_endpoint(
+    app: Flask,
+) -> None:
+    with app.app_context():
+        auth.save_refresh_token("stored-refresh-token")
+        credentials = youtube_client.get_credentials()
+        assert credentials is not None
+        credentials.token = "stale-access-token"
+        # google-auth stores naive UTC datetimes in ``expiry``.
+        credentials.expiry = datetime.now(UTC).replace(tzinfo=None) - timedelta(minutes=5)
+        assert credentials.expired
+
+        transport = StubTokenTransport()
+        headers: dict[str, str] = {}
+        credentials.before_request(
+            transport,
+            "GET",
+            "https://youtube.googleapis.com/youtube/v3/playlists",
+            headers,
+        )
+
+    assert credentials.token == "fresh-access-token"
+    assert credentials.refresh_token == "stored-refresh-token"
+    assert not credentials.expired
+    assert headers["authorization"] == "Bearer fresh-access-token"
+
+    assert len(transport.calls) == 1
+    call = transport.calls[0]
+    assert call["method"] == "POST"
+    assert call["url"] == auth.GOOGLE_TOKEN_URI
+    body_bytes = call["body"]
+    assert isinstance(body_bytes, bytes)
+    body = parse_qs(body_bytes.decode())
+    assert body["grant_type"] == ["refresh_token"]
+    assert body["refresh_token"] == ["stored-refresh-token"]
+    assert body["client_id"] == ["test-client-id"]
+    assert body["client_secret"] == ["test-client-secret"]

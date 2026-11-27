@@ -6,7 +6,6 @@ from collections.abc import Callable
 from contextlib import closing
 from datetime import datetime
 from pathlib import Path
-from typing import Any
 
 import pytest
 from flask import Flask
@@ -17,17 +16,6 @@ from app import auth, create_app, db, sync
 from tests.fake_youtube import FakeYouTubeAPI
 
 TABLES = ("playlists", "videos", "playlist_videos", "notes")
-
-
-class FailingYouTubeAPI(FakeYouTubeAPI):
-    """Fake whose ``videos.list`` fails after the sync wrote playlists."""
-
-    def __init__(self, error: Exception) -> None:
-        super().__init__()
-        self.error = error
-
-    def get_videos(self, video_ids: list[str]) -> list[dict[str, Any]]:
-        raise self.error
 
 
 def _make_app(
@@ -168,14 +156,15 @@ def test_sync_without_token_returns_structured_401(
 
 
 def test_upstream_failure_returns_structured_502_and_rolls_back(
+    client: FlaskClient,
     db_path: Path,
+    fake: FakeYouTubeAPI,
     youtube_http_error: Callable[..., HttpError],
 ) -> None:
-    fake = FailingYouTubeAPI(youtube_http_error(503, "backend down"))
+    fake.videos_error = youtube_http_error(503, "backend down")
     fake.add_playlist("p1", "One")
     fake.add_video("v1")
     fake.add_to_playlist("p1", "v1")
-    client = _make_app(db_path, fake).test_client()
 
     response = client.post("/api/sync")
 
@@ -190,21 +179,20 @@ def test_upstream_failure_returns_structured_502_and_rolls_back(
 
 
 def test_sync_quota_failure_returns_structured_502_and_rolls_back(
+    client: FlaskClient,
     db_path: Path,
+    fake: FakeYouTubeAPI,
     youtube_http_error: Callable[..., HttpError],
 ) -> None:
-    fake = FailingYouTubeAPI(
-        youtube_http_error(
-            403,
-            "quota exceeded",
-            youtube_reason="quotaExceeded",
-            youtube_status="RESOURCE_EXHAUSTED",
-        )
+    fake.videos_error = youtube_http_error(
+        403,
+        "quota exceeded",
+        youtube_reason="quotaExceeded",
+        youtube_status="RESOURCE_EXHAUSTED",
     )
     fake.add_playlist("p1", "One")
     fake.add_video("v1")
     fake.add_to_playlist("p1", "v1")
-    client = _make_app(db_path, fake).test_client()
 
     response = client.post("/api/sync")
 

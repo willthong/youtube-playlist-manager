@@ -235,6 +235,51 @@ def test_reorder_on_youtube_is_mirrored(conn: sqlite3.Connection, fake: FakeYouT
     assert summary["memberships_removed"] == 0
 
 
+def test_videos_are_fetched_in_batches_of_fifty(
+    conn: sqlite3.Connection, fake: FakeYouTubeAPI
+) -> None:
+    fake.add_playlist("p1", "Bulk")
+    video_ids = [f"v{index:03d}" for index in range(120)]
+    for video_id in video_ids:
+        fake.add_video(video_id)
+    fake.set_playlist_items("p1", video_ids)
+
+    summary = sync_all(fake, conn=conn)
+
+    assert summary["videos_added"] == 120
+    assert summary["memberships_added"] == 120
+    assert [len(batch) for batch in fake.video_batches] == [50, 50, 20]
+    assert [video_id for batch in fake.video_batches for video_id in batch] == video_ids
+    assert conn.execute("SELECT count(*) FROM videos").fetchone()[0] == 120
+
+
+def test_video_deleted_after_losing_its_last_membership_becomes_unavailable(
+    conn: sqlite3.Connection, fake: FakeYouTubeAPI
+) -> None:
+    fake.add_playlist("p1", "Mine")
+    fake.add_video("v1", title="Kept metadata")
+    fake.add_to_playlist("p1", "v1")
+    sync_all(fake, conn=conn)
+    _add_note(conn, "v1", "remember me")
+
+    fake.remove_from_playlist("p1", "v1")
+    sync_all(fake, conn=conn)
+    assert _video(conn, "v1")["status"] == "available"
+    assert _memberships(conn) == []
+
+    # The video already has no membership, so it only reaches videos.list via
+    # the local "still available" lookup; an empty result means it is gone.
+    fake.delete_video("v1")
+    summary = sync_all(fake, conn=conn)
+
+    assert summary["videos_unavailable"] == 1
+    assert summary["memberships_removed"] == 0
+    assert _video(conn, "v1")["status"] == "unavailable"
+    assert _video(conn, "v1")["title"] == "Kept metadata"
+    assert _note(conn, "v1")["note"] == "remember me"
+    assert fake.video_batches[-1] == ["v1"]
+
+
 def test_notes_are_never_touched_by_sync(conn: sqlite3.Connection, fake: FakeYouTubeAPI) -> None:
     fake.add_playlist("p1", "Mine")
     fake.add_video("v1", title="Original title")
