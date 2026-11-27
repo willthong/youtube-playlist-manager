@@ -105,3 +105,136 @@ def _has_membership(conn: sqlite3.Connection, video_id: str) -> bool:
         (video_id,),
     ).fetchone()
     return row is not None
+
+
+def get_video(conn: sqlite3.Connection, video_id: str) -> dict[str, Any] | None:
+    """Return the locally tracked video, or ``None`` when it is unknown."""
+    row = conn.execute(
+        "SELECT id, title, status FROM videos WHERE id = ?",
+        (video_id,),
+    ).fetchone()
+    return dict(row) if row is not None else None
+
+
+def get_membership(
+    conn: sqlite3.Connection,
+    playlist_id: str,
+    video_id: str,
+) -> dict[str, Any] | None:
+    """Return one membership row, or ``None`` when the pair is not tracked."""
+    row = conn.execute(
+        """
+        SELECT playlist_id, video_id, position, etag
+        FROM playlist_videos
+        WHERE playlist_id = ? AND video_id = ?
+        """,
+        (playlist_id, video_id),
+    ).fetchone()
+    return dict(row) if row is not None else None
+
+
+def video_playlist_ids(conn: sqlite3.Connection, video_id: str) -> list[str]:
+    """Return every playlist id the video currently belongs to."""
+    rows = conn.execute(
+        "SELECT playlist_id FROM playlist_videos WHERE video_id = ? ORDER BY playlist_id",
+        (video_id,),
+    )
+    return [row["playlist_id"] for row in rows]
+
+
+def insert_membership(
+    conn: sqlite3.Connection,
+    playlist_id: str,
+    video_id: str,
+    position: int,
+    etag: str | None = None,
+) -> None:
+    """Insert a membership (or refresh its position) for a video."""
+    conn.execute(
+        """
+        INSERT INTO playlist_videos (playlist_id, video_id, position, etag)
+        VALUES (?, ?, ?, ?)
+        ON CONFLICT (playlist_id, video_id) DO UPDATE SET
+            position = excluded.position,
+            etag = excluded.etag
+        """,
+        (playlist_id, video_id, position, etag),
+    )
+
+
+def remove_membership(
+    conn: sqlite3.Connection,
+    playlist_id: str,
+    video_id: str,
+) -> bool:
+    """Delete one membership; return whether a row was actually removed."""
+    deleted = conn.execute(
+        "DELETE FROM playlist_videos WHERE playlist_id = ? AND video_id = ?",
+        (playlist_id, video_id),
+    ).rowcount
+    return deleted > 0
+
+
+def next_position(conn: sqlite3.Connection, playlist_id: str) -> int:
+    """Return the position at which an appended video will land."""
+    row = conn.execute(
+        """
+        SELECT coalesce(max(position), -1) + 1 AS position
+        FROM playlist_videos
+        WHERE playlist_id = ?
+        """,
+        (playlist_id,),
+    ).fetchone()
+    return int(row["position"])
+
+
+def compact_positions(conn: sqlite3.Connection, playlist_id: str) -> None:
+    """Renumber a playlist's memberships to ``0..n-1`` in their current order."""
+    _write_positions(conn, playlist_id, _ordered_video_ids(conn, playlist_id))
+
+
+def reorder_membership(
+    conn: sqlite3.Connection,
+    playlist_id: str,
+    video_id: str,
+    position: int,
+) -> int:
+    """Move ``video_id`` to ``position`` locally and return the clamped position."""
+    video_ids = _ordered_video_ids(conn, playlist_id)
+    try:
+        current = video_ids.index(video_id)
+    except ValueError:
+        return -1
+    video_ids.pop(current)
+    target = max(0, min(position, len(video_ids)))
+    video_ids.insert(target, video_id)
+    _write_positions(conn, playlist_id, video_ids)
+    return target
+
+
+def _ordered_video_ids(conn: sqlite3.Connection, playlist_id: str) -> list[str]:
+    rows = conn.execute(
+        """
+        SELECT video_id
+        FROM playlist_videos
+        WHERE playlist_id = ?
+        ORDER BY position IS NULL, position, rowid
+        """,
+        (playlist_id,),
+    )
+    return [row["video_id"] for row in rows]
+
+
+def _write_positions(
+    conn: sqlite3.Connection,
+    playlist_id: str,
+    video_ids: list[str],
+) -> None:
+    for position, video_id in enumerate(video_ids):
+        conn.execute(
+            """
+            UPDATE playlist_videos SET position = ?
+            WHERE playlist_id = ? AND video_id = ?
+            """,
+            (position, playlist_id, video_id),
+        )

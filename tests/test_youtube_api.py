@@ -27,11 +27,13 @@ class FakeCollection:
         pages: list[dict[str, Any]],
         *,
         insert_response: dict[str, Any] | None = None,
+        update_response: dict[str, Any] | None = None,
     ) -> None:
         self.pages = pages
         self.calls: list[dict[str, Any]] = []
         self.write_calls: list[tuple[str, dict[str, Any]]] = []
         self.insert_response = insert_response or {}
+        self.update_response = update_response or {}
         self._cursor = 0
 
     def list(self, **kwargs: Any) -> FakeRequest:
@@ -52,6 +54,10 @@ class FakeCollection:
     def delete(self, **kwargs: Any) -> FakeRequest:
         self.write_calls.append(("delete", kwargs))
         return FakeRequest({})
+
+    def update(self, **kwargs: Any) -> FakeRequest:
+        self.write_calls.append(("update", kwargs))
+        return FakeRequest(self.update_response)
 
 
 class FakeVideosCollection:
@@ -77,9 +83,15 @@ class FakeService:
         playlist_items: list[dict[str, Any]] | None = None,
         videos: dict[str, dict[str, Any]] | None = None,
         insert_response: dict[str, Any] | None = None,
+        item_insert_response: dict[str, Any] | None = None,
+        item_update_response: dict[str, Any] | None = None,
     ) -> None:
         self.playlists_collection = FakeCollection(playlists or [], insert_response=insert_response)
-        self.playlist_items_collection = FakeCollection(playlist_items or [])
+        self.playlist_items_collection = FakeCollection(
+            playlist_items or [],
+            insert_response=item_insert_response,
+            update_response=item_update_response,
+        )
         self.videos_collection = FakeVideosCollection(videos or {})
 
     def playlists(self) -> FakeCollection:
@@ -179,6 +191,93 @@ def test_delete_playlist_deletes_by_id() -> None:
 
     assert youtube_api.YouTubeAPI(service).delete_playlist("p1") is None
     assert service.playlists_collection.write_calls == [("delete", {"id": "p1"})]
+
+
+def test_insert_playlist_item_posts_the_video_resource() -> None:
+    created = {"id": "i1", "snippet": {"position": 2}}
+    service = FakeService(item_insert_response=created)
+
+    assert youtube_api.YouTubeAPI(service).insert_playlist_item("p1", "v1") is created
+    assert service.playlist_items_collection.write_calls == [
+        (
+            "insert",
+            {
+                "part": youtube_api.PLAYLIST_ITEM_WRITE_PART,
+                "body": {
+                    "snippet": {
+                        "playlistId": "p1",
+                        "resourceId": {"kind": "youtube#video", "videoId": "v1"},
+                    }
+                },
+            },
+        )
+    ]
+
+
+def test_delete_playlist_item_resolves_the_playlist_item_id() -> None:
+    service = FakeService(
+        playlist_items=[
+            {
+                "items": [
+                    {
+                        "id": "item-1",
+                        "contentDetails": {"videoId": "other"},
+                    },
+                    {
+                        "id": "item-2",
+                        "contentDetails": {"videoId": "v1"},
+                    },
+                ]
+            }
+        ]
+    )
+
+    assert youtube_api.YouTubeAPI(service).delete_playlist_item("p1", "v1") is None
+    assert service.playlist_items_collection.write_calls == [("delete", {"id": "item-2"})]
+
+
+def test_update_playlist_item_resolves_id_and_sends_position() -> None:
+    updated = {"id": "item-2", "snippet": {"position": 0}}
+    service = FakeService(
+        playlist_items=[
+            {
+                "items": [
+                    {
+                        "id": "item-2",
+                        "snippet": {"resourceId": {"videoId": "v1"}},
+                    }
+                ]
+            }
+        ],
+        item_update_response=updated,
+    )
+
+    result = youtube_api.YouTubeAPI(service).update_playlist_item("p1", "v1", 0)
+
+    assert result is updated
+    assert service.playlist_items_collection.write_calls == [
+        (
+            "update",
+            {
+                "part": youtube_api.PLAYLIST_ITEM_WRITE_PART,
+                "body": {
+                    "id": "item-2",
+                    "snippet": {
+                        "playlistId": "p1",
+                        "resourceId": {"kind": "youtube#video", "videoId": "v1"},
+                        "position": 0,
+                    },
+                },
+            },
+        )
+    ]
+
+
+def test_delete_playlist_item_raises_when_video_is_not_a_member() -> None:
+    service = FakeService(playlist_items=[{"items": []}])
+
+    with pytest.raises(youtube_api.PlaylistItemNotFoundError):
+        youtube_api.YouTubeAPI(service).delete_playlist_item("p1", "v1")
 
 
 def test_build_client_wraps_the_service_factory(monkeypatch: pytest.MonkeyPatch) -> None:

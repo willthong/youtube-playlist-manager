@@ -30,8 +30,10 @@ def init_app(app: Flask) -> None:
     # Registered after ``api.init_app`` so our handler wins over Flask's HTML one.
     register_error_handlers(app)
 
+    from app.api.memberships import bp as memberships_bp
     from app.api.playlists import bp as playlists_bp
 
+    register_blueprint(memberships_bp)
     register_blueprint(playlists_bp)
 
 

@@ -20,10 +20,15 @@ from app.youtube_client import build_youtube_service
 
 PLAYLISTS_PART = "snippet,status"
 PLAYLIST_ITEMS_PART = "snippet,contentDetails"
+PLAYLIST_ITEM_WRITE_PART = "snippet"
 VIDEOS_PART = "snippet,contentDetails"
 
 #: YouTube caps ``maxResults`` and comma-separated ``id`` lists at 50.
 BATCH_SIZE = 50
+
+
+class PlaylistItemNotFoundError(LookupError):
+    """Raised when a video is not an item of the expected playlist."""
 
 
 class YouTubeAPI:
@@ -46,6 +51,19 @@ class YouTubeAPI:
             PLAYLIST_ITEMS_PART,
             playlistId=playlist_id,
         )
+
+    def find_playlist_item_id(self, playlist_id: str, video_id: str) -> str | None:
+        """Return YouTube's item id for ``video_id`` in ``playlist_id``.
+
+        ``playlistItems.delete`` and ``playlistItems.update`` address items by
+        their playlist-item id, which the local schema intentionally does not
+        mirror. Listing the playlist is the only way to resolve one, so it is
+        done here instead of leaking the extra lookup into callers.
+        """
+        for item in self.list_playlist_items(playlist_id):
+            if _playlist_item_video_id(item) == video_id:
+                return item.get("id")
+        return None
 
     def get_videos(self, video_ids: Iterable[str]) -> list[dict[str, Any]]:
         """Return metadata for the requested ids that still exist.
@@ -76,6 +94,49 @@ class YouTubeAPI:
         """Delete a playlist on YouTube; its items go with it."""
         self._service.playlists().delete(id=playlist_id).execute()
 
+    def insert_playlist_item(self, playlist_id: str, video_id: str) -> dict[str, Any]:
+        """Append ``video_id`` to ``playlist_id`` and return the new item."""
+        body = {
+            "snippet": {
+                "playlistId": playlist_id,
+                "resourceId": {"kind": "youtube#video", "videoId": video_id},
+            }
+        }
+        return (
+            self._service.playlistItems().insert(part=PLAYLIST_ITEM_WRITE_PART, body=body).execute()
+        )
+
+    def delete_playlist_item(self, playlist_id: str, video_id: str) -> None:
+        """Remove ``video_id`` from ``playlist_id``; resolve the item id first."""
+        item_id = self._require_playlist_item_id(playlist_id, video_id)
+        self._service.playlistItems().delete(id=item_id).execute()
+
+    def update_playlist_item(
+        self,
+        playlist_id: str,
+        video_id: str,
+        position: int,
+    ) -> dict[str, Any]:
+        """Move ``video_id`` to ``position`` (zero-based) within a playlist."""
+        item_id = self._require_playlist_item_id(playlist_id, video_id)
+        body = {
+            "id": item_id,
+            "snippet": {
+                "playlistId": playlist_id,
+                "resourceId": {"kind": "youtube#video", "videoId": video_id},
+                "position": position,
+            },
+        }
+        return (
+            self._service.playlistItems().update(part=PLAYLIST_ITEM_WRITE_PART, body=body).execute()
+        )
+
+    def _require_playlist_item_id(self, playlist_id: str, video_id: str) -> str:
+        item_id = self.find_playlist_item_id(playlist_id, video_id)
+        if not item_id:
+            raise PlaylistItemNotFoundError(f"Video {video_id} is not in playlist {playlist_id}")
+        return item_id
+
     @staticmethod
     def _collect(resource: Any, part: str, **kwargs: Any) -> list[dict[str, Any]]:
         """Walk every page of a ``list`` request and return the merged items."""
@@ -91,6 +152,14 @@ class YouTubeAPI:
 def build_client() -> YouTubeAPI:
     """Build the real client from the stored refresh token."""
     return YouTubeAPI(build_youtube_service())
+
+
+def _playlist_item_video_id(item: dict[str, Any]) -> str | None:
+    """Extract the video id from the several shapes YouTube uses for items."""
+    snippet = item.get("snippet") or {}
+    content = item.get("contentDetails") or {}
+    resource = snippet.get("resourceId") or {}
+    return content.get("videoId") or snippet.get("videoId") or resource.get("videoId")
 
 
 def _unique(values: Iterable[str]) -> list[str]:

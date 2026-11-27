@@ -11,6 +11,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from app.youtube_api import PlaylistItemNotFoundError
+
 DEFAULT_PUBLISHED_AT = "2024-01-01T00:00:00Z"
 
 
@@ -28,9 +30,15 @@ class FakeYouTubeAPI:
         #: Recorded mutations, handy for asserting the API pushed to YouTube.
         self.created_titles: list[str] = []
         self.deleted_playlist_ids: list[str] = []
+        self.inserted_items: list[tuple[str, str]] = []
+        self.deleted_items: list[tuple[str, str]] = []
+        self.updated_items: list[tuple[str, str, int]] = []
         #: Set to an exception to make the matching write fail like YouTube would.
         self.create_error: Exception | None = None
         self.delete_error: Exception | None = None
+        self.insert_item_error: Exception | None = None
+        self.delete_item_error: Exception | None = None
+        self.update_item_error: Exception | None = None
         self._playlist_counter = 0
 
     # -- scripting "what happened on YouTube" ------------------------------
@@ -120,6 +128,43 @@ class FakeYouTubeAPI:
                 ids.remove(video_id)
 
     # -- YouTubeAPI write surface ------------------------------------------
+    def insert_playlist_item(self, playlist_id: str, video_id: str) -> dict[str, Any]:
+        """Append a video to a playlist and return the created item resource."""
+        if self.insert_item_error is not None:
+            raise self.insert_item_error
+        ids = self.items.setdefault(playlist_id, [])
+        ids.append(video_id)
+        self.inserted_items.append((playlist_id, video_id))
+        return self._playlist_item_resource(playlist_id, video_id, len(ids) - 1)
+
+    def delete_playlist_item(self, playlist_id: str, video_id: str) -> None:
+        """Remove a video from a playlist, finding it by playlist + video id."""
+        if self.delete_item_error is not None:
+            raise self.delete_item_error
+        ids = self.items.get(playlist_id, [])
+        if video_id not in ids:
+            raise PlaylistItemNotFoundError(f"Video {video_id} is not in playlist {playlist_id}")
+        ids.remove(video_id)
+        self.deleted_items.append((playlist_id, video_id))
+
+    def update_playlist_item(
+        self,
+        playlist_id: str,
+        video_id: str,
+        position: int,
+    ) -> dict[str, Any]:
+        """Move a playlist item to a zero-based position, shifting the rest."""
+        if self.update_item_error is not None:
+            raise self.update_item_error
+        ids = self.items.get(playlist_id, [])
+        if video_id not in ids:
+            raise PlaylistItemNotFoundError(f"Video {video_id} is not in playlist {playlist_id}")
+        ids.remove(video_id)
+        target = max(0, min(position, len(ids)))
+        ids.insert(target, video_id)
+        self.updated_items.append((playlist_id, video_id, position))
+        return self._playlist_item_resource(playlist_id, video_id, target)
+
     def create_playlist(self, title: str) -> dict[str, Any]:
         """Insert a private playlist and return the created resource."""
         if self.create_error is not None:
@@ -139,18 +184,7 @@ class FakeYouTubeAPI:
         """Return a playlist's items in order, positions starting at zero."""
         self.item_requests.append(playlist_id)
         return [
-            {
-                "kind": "youtube#playlistItem",
-                "etag": f"item-etag-{playlist_id}-{video_id}-{index}",
-                "id": f"{playlist_id}:{video_id}",
-                "snippet": {
-                    "playlistId": playlist_id,
-                    "videoId": video_id,
-                    "position": index,
-                    "resourceId": {"kind": "youtube#video", "videoId": video_id},
-                },
-                "contentDetails": {"videoId": video_id},
-            }
+            self._playlist_item_resource(playlist_id, video_id, index)
             for index, video_id in enumerate(self.items.get(playlist_id, []))
         ]
 
@@ -159,3 +193,22 @@ class FakeYouTubeAPI:
         requested = list(dict.fromkeys(video_ids))
         self.video_batches.append(requested)
         return [self.videos[video_id] for video_id in requested if video_id in self.videos]
+
+    @staticmethod
+    def _playlist_item_resource(
+        playlist_id: str,
+        video_id: str,
+        position: int,
+    ) -> dict[str, Any]:
+        return {
+            "kind": "youtube#playlistItem",
+            "etag": f"item-etag-{playlist_id}-{video_id}-{position}",
+            "id": f"{playlist_id}:{video_id}",
+            "snippet": {
+                "playlistId": playlist_id,
+                "videoId": video_id,
+                "position": position,
+                "resourceId": {"kind": "youtube#video", "videoId": video_id},
+            },
+            "contentDetails": {"videoId": video_id},
+        }
