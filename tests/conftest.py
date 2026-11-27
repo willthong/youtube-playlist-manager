@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+from googleapiclient.errors import HttpError
 
 from app import db
 
@@ -26,3 +29,25 @@ def conn(db_path: Path) -> Iterator[sqlite3.Connection]:
         yield connection
     finally:
         connection.close()
+
+
+@pytest.fixture
+def youtube_http_error() -> Callable[..., HttpError]:
+    """Factory for an ``HttpError`` shaped like a YouTube Data API failure."""
+
+    def make(
+        status: int = 503,
+        message: str = "backend down",
+        reason: str = "Service Unavailable",
+    ) -> HttpError:
+        content = {
+            "error": {
+                "code": status,
+                "message": message,
+                "errors": [{"reason": "backendError", "message": message}],
+            }
+        }
+        response = SimpleNamespace(status=status, reason=reason)
+        return HttpError(response, json.dumps(content).encode())
+
+    return make

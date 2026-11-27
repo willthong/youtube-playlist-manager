@@ -23,10 +23,12 @@ def create_app(config: dict[str, object] | None = None) -> Flask:
         app.config.update(config)
 
     from app import db
+    from app.api import init_app as init_api
     from app.auth import bp as auth_bp
     from app.routes import bp
 
     db.init_app(app)
+    init_api(app)
     app.register_blueprint(auth_bp)
     app.register_blueprint(bp)
     return app
