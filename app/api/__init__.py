@@ -34,10 +34,12 @@ def init_app(app: Flask) -> None:
     from app.api.memberships import bp as memberships_bp
     from app.api.notes import bp as notes_bp
     from app.api.playlists import bp as playlists_bp
+    from app.api.search import bp as search_bp
 
     register_blueprint(memberships_bp)
     register_blueprint(notes_bp)
     register_blueprint(playlists_bp)
+    register_blueprint(search_bp)
 
 
 def register_blueprint(blueprint: Blueprint) -> None:
