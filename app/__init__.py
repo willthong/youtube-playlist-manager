@@ -17,8 +17,10 @@ def create_app(config: dict[str, object] | None = None) -> Flask:
     if config:
         app.config.update(config)
 
+    from app import db
     from app.routes import bp
 
+    db.init_app(app)
     app.register_blueprint(bp)
     return app
 
