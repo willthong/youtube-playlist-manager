@@ -5,14 +5,80 @@
 {% block main %}
   <header class="page-header">
     <p class="eyebrow">Local library</p>
-    <h1>Orphaned videos</h1>
+    <h1>Orphaned / unavailable videos</h1>
   </header>
 
-  <section class="placeholder-card" aria-labelledby="orphaned-placeholder-title">
-    <h2 id="orphaned-placeholder-title">Videos without a playlist</h2>
-    <p>
-      Videos that lost every playlist membership keep their row and notes. The
-      orphaned-video list with inline notes arrives in issue #12.
+  <section class="orphaned-view" aria-labelledby="orphaned-title">
+    <div class="results-header">
+      <h2 id="orphaned-title">Videos with no playlist home</h2>
+      <p class="results-count" aria-live="polite">
+        {{ videos | length }} video{{ '' if videos | length == 1 else 's' }}
+      </p>
+    </div>
+    <p class="view-hint">
+      Videos YouTube no longer serves, and videos that no longer belong to any
+      tracked playlist. Rows and notes are kept here so nothing disappears.
     </p>
+
+    {% if videos %}
+    <div class="table-scroll">
+      <table
+        id="orphaned-table"
+        class="playlist-table data-table"
+        aria-label="Orphaned and unavailable videos"
+      >
+        <thead>
+          <tr>
+            <th scope="col">Title</th>
+            <th scope="col">Channel</th>
+            <th scope="col">Duration</th>
+            <th scope="col">Status</th>
+            <th scope="col">Note</th>
+            <th scope="col">Playlists</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for video in videos %}
+          <tr
+            class="video-row{% if video.status == 'unavailable' %} is-unavailable{% endif %}"
+            data-video-id="{{ video.id }}"
+          >
+            <td class="video-title">{{ video.title or 'Untitled video' }}</td>
+            <td class="video-channel">{{ video.channel or '' }}</td>
+            <td class="video-duration">{{ video.duration | duration }}</td>
+            <td>
+              <span
+                class="status-badge status-{{ video.status }}"
+                data-status="{{ video.status }}"
+              >{{ video.status }}</span>
+            </td>
+            <td class="video-note">
+              {% include "_note_input.html" %}
+            </td>
+            <td class="video-memberships">
+              {% if video.playlists %}
+                {% for membership in video.playlists %}<a
+                  class="membership-link"
+                  href="{{ url_for('main.playlist_view', playlist_id=membership.id) }}"
+                  data-playlist-id="{{ membership.id }}"
+                >{{ membership.title or membership.id }}</a>{% if not loop.last %}, {% endif %}{% endfor %}
+              {% else %}
+              <span class="membership-none">No playlists</span>
+              {% endif %}
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <p id="orphaned-empty" class="results-empty">
+      Nothing orphaned: every tracked video is available and sits in a playlist.
+    </p>
+    {% endif %}
   </section>
+{% endblock %}
+
+{% block scripts %}
+  <script type="module" src="{{ url_for('static', filename='js/notes.js') }}"></script>
 {% endblock %}

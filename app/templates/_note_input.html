@@ -1,0 +1,12 @@
+<textarea
+  class="note-input"
+  name="note"
+  rows="2"
+  maxlength="{{ note_max_length }}"
+  aria-label="Note for {{ video.title or 'Untitled video' }}"
+  data-note-input
+  data-video-id="{{ video.id }}"
+  data-note-saved="{{ video.note or '' }}"
+  draggable="false"
+>{{ video.note or '' }}</textarea>
+<span class="note-status" data-note-status aria-live="polite"></span>

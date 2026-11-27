@@ -1,0 +1,53 @@
+{% if results.videos %}
+<div class="table-scroll">
+  <table id="search-table" class="playlist-table data-table" aria-label="Search results">
+    <thead>
+      <tr>
+        <th scope="col">Title</th>
+        <th scope="col">Channel</th>
+        <th scope="col">Duration</th>
+        <th scope="col">Status</th>
+        <th scope="col">Note</th>
+        <th scope="col">Playlists</th>
+      </tr>
+    </thead>
+    <tbody id="search-results-body">
+      {% for video in results.videos %}
+      <tr
+        class="video-row{% if video.status == 'unavailable' %} is-unavailable{% endif %}"
+        data-video-id="{{ video.id }}"
+      >
+        <td class="video-title">{{ video.title or 'Untitled video' }}</td>
+        <td class="video-channel">{{ video.channel or '' }}</td>
+        <td class="video-duration">{{ video.duration | duration }}</td>
+        <td>
+          <span
+            class="status-badge status-{{ video.status }}"
+            data-status="{{ video.status }}"
+          >{{ video.status }}</span>
+        </td>
+        <td class="video-note">
+          {% include "_note_input.html" %}
+        </td>
+        <td class="video-memberships">
+          {% if video.playlist_ids %}
+            {% for playlist_id in video.playlist_ids %}<a
+              class="membership-link"
+              href="{{ url_for('main.playlist_view', playlist_id=playlist_id) }}"
+              data-playlist-id="{{ playlist_id }}"
+            >{{ playlist_titles.get(playlist_id) or playlist_id }}</a>{% if not loop.last %}, {% endif %}{% endfor %}
+          {% else %}
+          <span class="membership-none">No playlists</span>
+          {% endif %}
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% else %}
+<p id="search-empty" class="results-empty">
+  No videos match these filters. Try a broader search, or press
+  <strong>Sync now</strong> to import your playlists.
+</p>
+{% endif %}

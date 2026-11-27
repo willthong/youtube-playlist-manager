@@ -434,3 +434,430 @@ def test_playlist_js_module_is_referenced_and_served(app: Flask, client: FlaskCl
     served = client.get("/static/js/playlist.js")
     assert served.status_code == 200
     assert "javascript" in served.content_type
+
+
+# -- issue #12: inline notes, the "All videos" view and the orphaned view ----
+
+NOTE_FIELD_RE = re.compile(
+    r"<textarea\b(?P<attrs>[^>]*\bdata-note-input\b[^>]*)>(?P<note>[^<]*)</textarea>",
+    re.DOTALL,
+)
+NOTE_VIDEO_ID_RE = re.compile(r'data-video-id="(?P<id>[^"]+)"')
+
+
+def _seed_library(
+    app: Flask,
+    videos: list[dict[str, object]],
+    *,
+    playlist_id: str | None = None,
+) -> None:
+    """Insert videos with an optional membership and note (FTS via triggers)."""
+    with app.app_context():
+        conn = db.get_db()
+        for video in videos:
+            conn.execute(
+                """
+                INSERT INTO videos (id, title, channel, duration, status)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (
+                    video["id"],
+                    video.get("title"),
+                    video.get("channel"),
+                    video.get("duration"),
+                    video.get("status", "available"),
+                ),
+            )
+            if playlist_id is not None:
+                conn.execute(
+                    """
+                    INSERT INTO playlist_videos (playlist_id, video_id, position)
+                    VALUES (?, ?, ?)
+                    """,
+                    (playlist_id, video["id"], video.get("position", 0)),
+                )
+            if video.get("note") is not None:
+                conn.execute(
+                    "INSERT INTO notes (video_id, note) VALUES (?, ?)",
+                    (video["id"], video["note"]),
+                )
+        conn.commit()
+
+
+def _note_fields(html: str) -> dict[str, re.Match[str]]:
+    """Map video id to its note ``<textarea>`` match."""
+    fields = {}
+    for match in NOTE_FIELD_RE.finditer(html):
+        video_id = NOTE_VIDEO_ID_RE.search(match["attrs"])
+        assert video_id is not None, "note input is missing data-video-id"
+        fields[video_id["id"]] = match
+    return fields
+
+
+def _add_membership(
+    app: Flask,
+    playlist_id: str,
+    video_id: str,
+    position: int = 0,
+) -> None:
+    with app.app_context():
+        conn = db.get_db()
+        conn.execute(
+            """
+            INSERT INTO playlist_videos (playlist_id, video_id, position)
+            VALUES (?, ?, ?)
+            """,
+            (playlist_id, video_id, position),
+        )
+        conn.commit()
+
+
+def _seed_search_library(app: Flask) -> None:
+    """Two playlists, four videos, three notes: the search fixture from the API."""
+    _seed_playlists(app, [("p1", "One"), ("p2", "Two")])
+    _seed_library(
+        app,
+        [
+            {
+                "id": "v1",
+                "title": "Beetle documentary",
+                "channel": "Nature Channel",
+                "duration": 3600,
+                "note": "great macro shots",
+                "position": 0,
+            },
+            {
+                "id": "v2",
+                "title": "Cooking pasta",
+                "channel": "Chef Beetle",
+                "duration": 900,
+                "position": 1,
+            },
+        ],
+        playlist_id="p1",
+    )
+    _seed_library(
+        app,
+        [
+            {
+                "id": "v3",
+                "title": "Old tape",
+                "channel": "Archive",
+                "duration": 120,
+                "status": "unavailable",
+                "note": "beetroot harvesting",
+            },
+            {
+                "id": "v4",
+                "title": "Gardening basics",
+                "channel": "Green Thumb",
+                "duration": 600,
+                "note": "garden tips",
+            },
+        ],
+    )
+    # v1 is shared by both playlists; v3 remains listed in p2.
+    _add_membership(app, "p2", "v1", 0)
+    _add_membership(app, "p2", "v3", 1)
+
+
+def test_playlist_rows_render_an_editable_note_field_with_shared_module(
+    app: Flask,
+    client: FlaskClient,
+) -> None:
+    _seed_playlists(app, [("p1", "One")])
+    _seed_playlist_videos(
+        app,
+        "p1",
+        [
+            {"id": "v1", "title": "First", "position": 0, "note": "a first note"},
+            {"id": "v2", "title": "Second", "position": 1},
+        ],
+    )
+
+    for path in ("/", "/playlists/p1"):
+        html = client.get(path).get_data(as_text=True)
+        fields = _note_fields(html)
+
+        assert set(fields) == {"v1", "v2"}
+        for match in fields.values():
+            assert 'maxlength="1000"' in match["attrs"]
+            assert "aria-label=" in match["attrs"]
+            assert 'data-video-id="' in match["attrs"]
+        assert fields["v1"]["note"] == "a first note"
+        assert fields["v2"]["note"] == ""
+        assert "/static/js/notes.js" in html
+
+    served = client.get("/static/js/notes.js")
+    assert served.status_code == 200
+    assert "javascript" in served.content_type
+    source = served.get_data(as_text=True)
+    assert "data-note-input" in source
+    assert "NOTE_DEBOUNCE_MS = 600" in source
+    assert "/note`" in source and '"PUT"' in source
+    assert "NOTE_MAX_LENGTH = 1000" in source
+
+
+def test_search_view_server_renders_matches_count_and_rows(
+    app: Flask,
+    client: FlaskClient,
+) -> None:
+    _seed_search_library(app)
+
+    html = client.get("/search?q=beet").get_data(as_text=True)
+
+    assert _row_ids(html) == ["v1", "v2", "v3"]
+    assert 'data-count="3"' in html
+    assert "3 videos" in html
+    assert 'id="search-table"' in html
+    assert 'id="search-count"' in html
+
+    title_only = client.get("/search?q=documentary").get_data(as_text=True)
+    assert _row_ids(title_only) == ["v1"]
+
+
+def test_search_view_quick_filters_combine(
+    app: Flask,
+    client: FlaskClient,
+) -> None:
+    _seed_search_library(app)
+
+    combined = client.get(
+        "/search",
+        query_string={"q": "beet", "playlist_id": "p1", "has_note": "true"},
+    ).get_data(as_text=True)
+    assert _row_ids(combined) == ["v1"]
+
+    without_note = client.get("/search", query_string={"has_note": "false"}).get_data(as_text=True)
+    assert _row_ids(without_note) == ["v2"]
+
+    unavailable = client.get("/search", query_string={"status": "unavailable"}).get_data(
+        as_text=True
+    )
+    assert _row_ids(unavailable) == ["v3"]
+    assert "status-unavailable" in unavailable
+
+    # A blank or unknown filter value means "no filter" rather than an error.
+    unknown = client.get("/search", query_string={"status": "deleted", "has_note": "maybe"})
+    assert unknown.status_code == 200
+    assert set(_row_ids(unknown.get_data(as_text=True))) == {"v1", "v2", "v3", "v4"}
+
+
+def test_search_table_shows_notes_and_membership_links(
+    app: Flask,
+    client: FlaskClient,
+) -> None:
+    _seed_search_library(app)
+
+    html = client.get("/search").get_data(as_text=True)
+    fields = _note_fields(html)
+
+    assert fields["v1"]["note"] == "great macro shots"
+    assert 'data-note-saved="great macro shots"' in fields["v1"]["attrs"]
+    assert 'maxlength="1000"' in fields["v1"]["attrs"]
+    assert fields["v2"]["note"] == ""
+
+    assert 'href="/playlists/p1"' in html
+    assert 'href="/playlists/p2"' in html
+    assert ">One</a>" in html
+    assert ">Two</a>" in html
+    assert "No playlists" in html  # v4 belongs to none
+
+    # Every row carries the duration in the shared M:SS / H:MM:SS shape.
+    assert "1:00:00" in html
+    assert "15:00" in html
+
+
+def test_search_empty_state(app: Flask, client: FlaskClient) -> None:
+    _seed_search_library(app)
+
+    matched_nothing = client.get("/search?q=zzzzz").get_data(as_text=True)
+    assert 'id="search-empty"' in matched_nothing
+    assert "No videos match these filters" in matched_nothing
+    assert _row_ids(matched_nothing) == []
+
+
+def test_search_empty_state_on_an_empty_library(client: FlaskClient) -> None:
+    html = client.get("/search").get_data(as_text=True)
+
+    assert 'id="search-empty"' in html
+    assert "No videos match these filters" in html
+    assert _row_ids(html) == []
+
+
+@pytest.mark.parametrize(
+    "q",
+    ['"', "*", "-", "OR", 'beet" OR *', "NEAR(", "<script>alert(1)</script>", "'"],
+)
+def test_search_view_survives_dangerous_q(
+    app: Flask,
+    client: FlaskClient,
+    q: str,
+) -> None:
+    _seed_search_library(app)
+
+    response = client.get("/search", query_string={"q": q})
+
+    assert response.status_code == 200, response.get_data(as_text=True)
+
+
+def test_search_view_escapes_malicious_video_fields(
+    app: Flask,
+    client: FlaskClient,
+) -> None:
+    title = '<script>alert("search-title")</script>'
+    channel = "<img src=x onerror=\"alert('search-channel')\">"
+    note = "<img src=x onerror=\"alert('search-note')\">"
+    _seed_playlists(app, [("p1", "One")])
+    _seed_library(
+        app,
+        [
+            {
+                "id": "v1",
+                "title": title,
+                "channel": channel,
+                "duration": 60,
+                "note": note,
+                "position": 0,
+            }
+        ],
+        playlist_id="p1",
+    )
+
+    html = client.get("/search").get_data(as_text=True)
+
+    assert title not in html
+    assert channel not in html
+    assert note not in html
+    assert "&lt;script&gt;" in html
+    assert "&lt;img" in html
+
+
+def test_sidebar_global_search_lands_on_the_search_view_with_q_applied(
+    app: Flask,
+    client: FlaskClient,
+) -> None:
+    _seed_search_library(app)
+
+    html = client.get("/search?q=beet").get_data(as_text=True)
+
+    search_input = html[html.index('id="global-search-input"') :]
+    search_input = search_input[: search_input.index("></md-outlined-text-field>")]
+    assert 'value="beet"' in search_input
+    assert "All videos" in html
+    assert _row_ids(html) == ["v1", "v2", "v3"]
+
+
+def test_orphaned_view_lists_unavailable_and_zero_membership_videos(
+    app: Flask,
+    client: FlaskClient,
+) -> None:
+    _seed_playlists(app, [("p1", "One")])
+    _seed_library(
+        app,
+        [{"id": "v1", "title": "Healthy", "duration": 60, "note": "keep me", "position": 0}],
+        playlist_id="p1",
+    )
+    _seed_library(
+        app,
+        [
+            {"id": "v2", "title": "Gone video", "status": "unavailable", "note": "gone note"},
+            {"id": "v3", "title": "Playlistless", "duration": 120, "note": "orphan note"},
+        ],
+    )
+
+    html = client.get("/orphaned").get_data(as_text=True)
+    fields = _note_fields(html)
+
+    assert set(_row_ids(html)) == {"v2", "v3"}
+    assert "Gone video" in html
+    assert "Playlistless" in html
+    assert "Healthy" not in html
+    assert fields["v2"]["note"] == "gone note"
+    assert fields["v3"]["note"] == "orphan note"
+    assert "status-unavailable" in html
+    assert "status-available" in html
+    assert "2 videos" in html
+    assert "/static/js/notes.js" in html
+
+
+def test_orphaned_view_empty_state(app: Flask, client: FlaskClient) -> None:
+    _seed_playlists(app, [("p1", "One")])
+    _seed_library(app, [{"id": "v1", "title": "Healthy", "position": 0}], playlist_id="p1")
+
+    html = client.get("/orphaned").get_data(as_text=True)
+
+    assert 'id="orphaned-empty"' in html
+    assert "Nothing orphaned" in html
+    assert _row_ids(html) == []
+
+
+def test_orphaned_view_escapes_malicious_video_fields(
+    app: Flask,
+    client: FlaskClient,
+) -> None:
+    title = '<script>alert("orphan-title")</script>'
+    channel = "<img src=x onerror=\"alert('orphan-channel')\">"
+    note = "<img src=x onerror=\"alert('orphan-note')\">"
+    _seed_library(
+        app,
+        [{"id": "v1", "title": title, "channel": channel, "status": "unavailable", "note": note}],
+    )
+
+    html = client.get("/orphaned").get_data(as_text=True)
+
+    assert title not in html
+    assert channel not in html
+    assert note not in html
+    assert "&lt;script&gt;" in html
+    assert "&lt;img" in html
+
+
+def test_note_put_from_the_ui_path_persists_and_renders(
+    app: Flask,
+    client: FlaskClient,
+) -> None:
+    _seed_playlists(app, [("p1", "One")])
+    _seed_playlist_videos(app, "p1", [{"id": "v1", "title": "First", "position": 0}])
+
+    assert _note_fields(client.get("/playlists/p1").get_data(as_text=True))["v1"]["note"] == ""
+
+    # The inline field's save target is the note endpoint for the same video.
+    saved = client.put("/api/videos/v1/note", json={"note": "written inline"})
+    assert saved.status_code == 200
+    assert saved.get_json()["note"] == "written inline"
+
+    html = client.get("/playlists/p1").get_data(as_text=True)
+    field = _note_fields(html)["v1"]
+    assert field["note"] == "written inline"
+    assert 'data-note-saved="written inline"' in field["attrs"]
+    notes_source = client.get("/static/js/notes.js").get_data(as_text=True)
+    assert "/api/videos/" in notes_source
+    assert "/note`" in notes_source
+
+    # The same UI path rejects an over-long note and accepts the limit itself.
+    too_long = client.put("/api/videos/v1/note", json={"note": "x" * 1001})
+    assert too_long.status_code == 422
+    assert _note_fields(client.get("/playlists/p1").get_data(as_text=True))["v1"]["note"] == (
+        "written inline"
+    )
+
+    at_limit = client.put("/api/videos/v1/note", json={"note": "y" * 1000})
+    assert at_limit.status_code == 200
+    rendered = client.get("/playlists/p1").get_data(as_text=True)
+    assert _note_fields(rendered)["v1"]["note"] == "y" * 1000
+
+
+def test_library_views_reference_their_local_modules(
+    app: Flask,
+    client: FlaskClient,
+) -> None:
+    _seed_search_library(app)
+
+    assert "/static/js/search.js" in client.get("/search").get_data(as_text=True)
+    assert "/static/js/notes.js" in client.get("/search").get_data(as_text=True)
+    assert "/static/js/notes.js" in client.get("/orphaned").get_data(as_text=True)
+    for asset in ("search.js", "notes.js"):
+        served = client.get(f"/static/js/{asset}")
+        assert served.status_code == 200
+        assert "javascript" in served.content_type

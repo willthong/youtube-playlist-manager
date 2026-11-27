@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 
 from flask import Blueprint, abort, render_template, request
 
+from app import notes as notes_repository
 from app import playlists as playlist_repository
+from app import search as search_repository
 from app import sync
 from app.auth import login_required
 from app.db import get_db
@@ -60,19 +63,47 @@ def playlist_view(playlist_id: str) -> str:
 @bp.get("/search")
 @login_required
 def search() -> str:
-    """Search page shell; issue #12 renders the results here."""
+    """Render the "All videos" view from the local search index.
+
+    The first result table is server-rendered with :func:`app.search.search_videos`
+    so the page works without JavaScript; the filter form then refreshes the same
+    table from ``GET /api/search``. No network call is made here.
+    """
+    conn = get_db()
+    filters = _search_filters(request.args)
+    playlists = playlist_repository.list_playlists(conn)
     return _render(
         "search.html",
         active_view="search",
-        q=request.args.get("q", ""),
+        q=filters["q"],
+        filters=filters,
+        results=search_repository.search_videos(conn, **filters),
+        playlists=playlists,
+        playlist_titles={playlist["id"]: playlist["title"] for playlist in playlists},
     )
 
 
 @bp.get("/orphaned")
 @login_required
 def orphaned() -> str:
-    """Orphaned videos page shell; issue #12 renders the list here."""
-    return _render("orphaned.html", active_view="orphaned")
+    """Render videos YouTube no longer serves, and videos with no playlist."""
+    return _render(
+        "orphaned.html",
+        active_view="orphaned",
+        videos=playlist_repository.list_orphaned_videos(get_db()),
+    )
+
+
+def _search_filters(args: Mapping[str, str]) -> dict[str, Any]:
+    """Parse the quick filters; unknown or blank values mean "no filter"."""
+    has_note = (args.get("has_note") or "").strip().lower()
+    status = (args.get("status") or "").strip().lower()
+    return {
+        "q": args.get("q", ""),
+        "playlist_id": args.get("playlist_id") or None,
+        "has_note": {"true": True, "false": False}.get(has_note),
+        "status": status if status in search_repository.STATUSES else None,
+    }
 
 
 def format_duration(seconds: int | None) -> str:
@@ -108,6 +139,7 @@ def _render(
         "active_playlist_id": active_playlist_id,
         "active_view": active_view,
         "q": extra.pop("q", ""),
+        "note_max_length": notes_repository.NOTE_MAX_LENGTH,
     }
     context.update(extra)
     return render_template(template, **context)

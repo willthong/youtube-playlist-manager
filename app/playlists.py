@@ -16,6 +16,15 @@ from app.notes import attach_notes
 #: Playlist columns mirrored from the YouTube resource.
 PLAYLIST_FIELDS: tuple[str, ...] = ("id", "title", "published_at", "etag")
 
+#: Keeps the ``IN (...)`` membership lookup below SQLite's parameter limit.
+_LOOKUP_CHUNK = 500
+
+#: A video is orphaned when YouTube stopped serving it or no playlist holds it.
+_ORPHANED_CONDITION = """(
+    v.status = 'unavailable'
+    OR NOT EXISTS (SELECT 1 FROM playlist_videos AS pv WHERE pv.video_id = v.id)
+)"""
+
 
 def list_playlists(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     """Return every local playlist with its membership count, newest first."""
@@ -73,6 +82,63 @@ def list_playlist_videos(
         (playlist_id,),
     )
     return attach_notes(conn, [dict(row) for row in rows])
+
+
+def list_orphaned_videos(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    """Return videos that are unavailable or belong to no playlist, with notes.
+
+    Every payload is passed through :func:`app.notes.attach_notes` so the
+    orphaned view can edit notes like any other row, and carries ``playlists``:
+    the remaining memberships as ``{"id", "title"}`` dicts. Unavailable videos
+    come first, then title order.
+    """
+    rows = conn.execute(
+        f"""
+        SELECT
+            v.id,
+            v.title,
+            v.channel,
+            v.channel_id,
+            v.duration,
+            v.published_at,
+            v.thumbnail_url,
+            v.status,
+            v.etag
+        FROM videos AS v
+        WHERE {_ORPHANED_CONDITION}
+        ORDER BY v.status = 'unavailable' DESC, v.title COLLATE NOCASE, v.id
+        """
+    ).fetchall()
+    videos = attach_notes(conn, [dict(row) for row in rows])
+    memberships = playlist_memberships_by_video(conn, [video["id"] for video in videos])
+    return [{**video, "playlists": memberships.get(video["id"], [])} for video in videos]
+
+
+def playlist_memberships_by_video(
+    conn: sqlite3.Connection,
+    video_ids: list[str],
+) -> dict[str, list[dict[str, Any]]]:
+    """Return each video's playlists as ``{"id", "title"}``, in title order."""
+    ids = list(dict.fromkeys(video_ids))
+    memberships: dict[str, list[dict[str, Any]]] = {video_id: [] for video_id in ids}
+    for start in range(0, len(ids), _LOOKUP_CHUNK):
+        chunk = ids[start : start + _LOOKUP_CHUNK]
+        placeholders = ", ".join("?" for _ in chunk)
+        rows = conn.execute(
+            f"""
+            SELECT pv.video_id, p.id AS playlist_id, p.title AS playlist_title
+            FROM playlist_videos AS pv
+            JOIN playlists AS p ON p.id = pv.playlist_id
+            WHERE pv.video_id IN ({placeholders})
+            ORDER BY p.title COLLATE NOCASE, p.id
+            """,
+            chunk,
+        )
+        for row in rows:
+            memberships[row["video_id"]].append(
+                {"id": row["playlist_id"], "title": row["playlist_title"]}
+            )
+    return memberships
 
 
 def playlist_from_resource(resource: dict[str, Any]) -> dict[str, Any]:

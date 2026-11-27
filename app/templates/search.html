@@ -5,18 +5,90 @@
 {% block main %}
   <header class="page-header">
     <p class="eyebrow">Search</p>
-    <h1>Search videos</h1>
+    <h1>All videos</h1>
   </header>
 
-  {% if q %}
-  <section class="placeholder-card" aria-labelledby="search-placeholder-title">
-    <h2 id="search-placeholder-title">Results for “{{ q }}”</h2>
-    <p>Full-text results with inline notes arrive in issue #12.</p>
+  <section class="search-view" aria-labelledby="search-filters-title">
+    <h2 id="search-filters-title" class="visually-hidden">Quick filters</h2>
+    <form
+      id="search-filters"
+      class="filter-bar"
+      action="{{ url_for('main.search') }}"
+      method="get"
+    >
+      <label class="filter-field filter-q">
+        <span>Search titles, channels and notes</span>
+        <input
+          type="search"
+          name="q"
+          value="{{ filters.q }}"
+          maxlength="200"
+          placeholder="beetroot, chef…"
+        >
+      </label>
+
+      <label class="filter-field">
+        <span>Playlist</span>
+        <select name="playlist_id">
+          <option value="">Any playlist</option>
+          {% for option in playlists %}
+          <option
+            value="{{ option.id }}"
+            {% if filters.playlist_id == option.id %}selected{% endif %}
+          >{{ option.title or 'Untitled playlist' }}</option>
+          {% endfor %}
+        </select>
+      </label>
+
+      <label class="filter-field">
+        <span>Note</span>
+        <select name="has_note">
+          <option value="">Any note</option>
+          <option value="true" {% if filters.has_note is sameas true %}selected{% endif %}>
+            Has a note
+          </option>
+          <option value="false" {% if filters.has_note is sameas false %}selected{% endif %}>
+            No note
+          </option>
+        </select>
+      </label>
+
+      <label class="filter-field">
+        <span>Status</span>
+        <select name="status">
+          <option value="">Any status</option>
+          {% for status in ['available', 'unavailable'] %}
+          <option value="{{ status }}" {% if filters.status == status %}selected{% endif %}>
+            {{ status }}
+          </option>
+          {% endfor %}
+        </select>
+      </label>
+
+      <div class="filter-actions">
+        <button type="submit" class="search-submit filter-submit">Apply filters</button>
+        <a class="filter-reset" href="{{ url_for('main.search') }}">Clear</a>
+      </div>
+    </form>
   </section>
-  {% else %}
-  <section class="placeholder-card" aria-labelledby="search-placeholder-title">
-    <h2 id="search-placeholder-title">Search titles, channels and notes</h2>
-    <p>Use the search box in the sidebar. Results with inline notes arrive in issue #12.</p>
+
+  <section id="search-results" class="search-results" aria-labelledby="search-results-title">
+    <div class="results-header">
+      <h2 id="search-results-title">Results</h2>
+      <p
+        id="search-count"
+        class="results-count"
+        data-count="{{ results.count }}"
+        aria-live="polite"
+      >{{ results.count }} video{{ '' if results.count == 1 else 's' }}</p>
+    </div>
+    <div id="search-output">
+      {% include "_search_results.html" %}
+    </div>
   </section>
-  {% endif %}
+{% endblock %}
+
+{% block scripts %}
+  <script type="module" src="{{ url_for('static', filename='js/notes.js') }}"></script>
+  <script type="module" src="{{ url_for('static', filename='js/search.js') }}"></script>
 {% endblock %}

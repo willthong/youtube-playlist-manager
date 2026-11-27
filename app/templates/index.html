@@ -21,6 +21,7 @@
 
 {% block scripts %}
   {% if playlist %}
+  <script type="module" src="{{ url_for('static', filename='js/notes.js') }}"></script>
   <script type="module" src="{{ url_for('static', filename='js/playlist.js') }}"></script>
   {% endif %}
 {% endblock %}

@@ -1,4 +1,5 @@
 import { apiFetch, closeDialog, openDialog, showError, showSnackbar } from "./app.js";
+import { initNoteFields } from "./notes.js";
 
 function encode(value) {
   return encodeURIComponent(String(value));
@@ -137,6 +138,11 @@ function initPlaylistTable(table) {
 
   // -- reorder within the table ------------------------------------------
   tbody.addEventListener("dragstart", (event) => {
+    // Selecting text inside a note must not start a row reorder.
+    if (event.target.closest("[data-note-input]")) {
+      event.preventDefault();
+      return;
+    }
     const row = event.target.closest("tr[data-video-id]");
     if (!row) return;
     dragState = {
@@ -402,6 +408,9 @@ function initPlaylistTable(table) {
 
   updateEmptyState();
   updateSelection();
+  // Notes are wired by the shared module; this call is a no-op for rows it
+  // already initialised and picks up any row markup added later.
+  initNoteFields(tbody);
 }
 
 const table = document.getElementById("playlist-table");
