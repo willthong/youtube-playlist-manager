@@ -25,8 +25,9 @@ bp = Blueprint("playlists", __name__, url_prefix="/playlists")
 TITLE_MAX_LENGTH = 150
 
 #: Every route in this package talks to (or about) the YouTube account, so the
-#: whole blueprint requires OAuth consent. Future API blueprints should do the
-#: same with ``bp.before_request(require_refresh_token)``.
+#: whole blueprint requires OAuth consent. YouTube-backed blueprints should do
+#: the same with ``bp.before_request(require_refresh_token)``; local-only ones
+#: (notes) must not.
 bp.before_request(require_refresh_token)
 
 

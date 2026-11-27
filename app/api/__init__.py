@@ -1,8 +1,9 @@
 """REST API package: flask-smorest mounted under ``/api``.
 
-Future issues add their own blueprint modules here (memberships, notes, sync)
-and register them in :func:`init_app`; the spec configuration and the shared
-error handling live in one place.
+Future issues add their own blueprint modules here (sync, search) and register
+them in :func:`init_app`; the spec configuration and the shared error handling
+live in one place. Notes are local-only, so their blueprint skips the OAuth
+``before_request`` guard that the YouTube-backed blueprints install.
 """
 
 from __future__ import annotations
@@ -31,9 +32,11 @@ def init_app(app: Flask) -> None:
     register_error_handlers(app)
 
     from app.api.memberships import bp as memberships_bp
+    from app.api.notes import bp as notes_bp
     from app.api.playlists import bp as playlists_bp
 
     register_blueprint(memberships_bp)
+    register_blueprint(notes_bp)
     register_blueprint(playlists_bp)
 
 
