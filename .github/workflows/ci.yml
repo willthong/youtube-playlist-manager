@@ -1,0 +1,83 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  UV_PYTHON: "3.15"
+
+jobs:
+  lint:
+    name: lint (ruff)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.15"
+          enable-cache: true
+      - name: Install dependencies
+        run: uv sync --frozen --all-groups
+      - name: ruff check
+        run: uv run ruff check .
+      - name: ruff format --check
+        run: uv run ruff format --check .
+
+  test:
+    name: test (pytest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.15"
+          enable-cache: true
+      - name: Install dependencies
+        run: uv sync --frozen --all-groups
+      - name: pytest
+        run: uv run pytest
+
+  docker:
+    name: docker (build + /healthz)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build image
+        run: docker build --tag ytpm-ci .
+
+      - name: Run container and poll /healthz
+        run: |
+          set -euo pipefail
+          docker run --detach --name ytpm-ci --publish 8000:8000 ytpm-ci
+          for attempt in $(seq 1 60); do
+            if curl --fail --silent --show-error --max-time 5 http://localhost:8000/healthz; then
+              echo
+              echo "healthy after ${attempt} attempt(s)"
+              exit 0
+            fi
+            echo "attempt ${attempt}/60: not healthy yet"
+            sleep 2
+          done
+          echo "::error::container never served a 200 on /healthz within 120s"
+          exit 1
+
+      - name: Dump logs and stop container
+        if: always()
+        run: |
+          docker logs ytpm-ci 2>&1 || true
+          docker stop ytpm-ci 2>&1 || true
+          docker rm --force ytpm-ci 2>&1 || true

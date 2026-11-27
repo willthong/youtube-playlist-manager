@@ -1,0 +1,32 @@
+"""Flask application factory for the YouTube Playlist Manager."""
+
+from __future__ import annotations
+
+import os
+
+from flask import Flask
+
+DEFAULT_HOST = "0.0.0.0"
+DEFAULT_PORT = 8000
+
+
+def create_app(config: dict[str, object] | None = None) -> Flask:
+    """Build and configure the Flask application."""
+    app = Flask(__name__)
+    app.config["DATABASE_PATH"] = os.environ.get("DATABASE_PATH", "/data/app.db")
+    if config:
+        app.config.update(config)
+
+    from app.routes import bp
+
+    app.register_blueprint(bp)
+    return app
+
+
+def _configure_flask_cli() -> None:
+    """Make ``flask --app app run`` bind 0.0.0.0 on $PORT (default 8000)."""
+    os.environ.setdefault("FLASK_RUN_HOST", os.environ.get("HOST", DEFAULT_HOST))
+    os.environ.setdefault("FLASK_RUN_PORT", os.environ.get("PORT", str(DEFAULT_PORT)))
+
+
+_configure_flask_cli()

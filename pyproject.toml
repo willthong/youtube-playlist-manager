@@ -1,0 +1,48 @@
+[project]
+name = "youtube-playlist-manager"
+version = "0.1.0"
+description = "A shadow interface for managing private YouTube playlists."
+readme = "README.md"
+requires-python = ">=3.15"
+dependencies = [
+    "flask>=3.0",
+    "flask-smorest>=0.44",
+    "google-api-python-client>=2.100",
+    "marshmallow>=3.20",
+    "requests>=2.31",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0",
+    "ruff>=0.9",
+]
+
+[tool.uv]
+package = false
+
+[tool.ruff]
+line-length = 100
+target-version = "py315"
+src = ["app", "tests"]
+extend-exclude = ["data"]
+
+[tool.ruff.lint]
+select = [
+    "B",   # flake8-bugbear
+    "C4",  # flake8-comprehensions
+    "E",   # pycodestyle errors
+    "F",   # pyflakes
+    "I",   # isort
+    "RUF", # ruff-specific rules
+    "SIM", # flake8-simplify
+    "UP",  # pyupgrade
+]
+
+[tool.ruff.lint.isort]
+known-first-party = ["app"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-ra"
