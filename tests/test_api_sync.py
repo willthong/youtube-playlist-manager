@@ -1,0 +1,189 @@
+"""Tests for ``POST /api/sync`` (Flask test client, fake YouTube, no network)."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from contextlib import closing
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+import pytest
+from flask import Flask
+from flask.testing import FlaskClient
+from googleapiclient.errors import HttpError
+
+from app import auth, create_app, db, sync
+from tests.fake_youtube import FakeYouTubeAPI
+
+TABLES = ("playlists", "videos", "playlist_videos", "notes")
+
+
+class FailingYouTubeAPI(FakeYouTubeAPI):
+    """Fake whose ``videos.list`` fails after the sync wrote playlists."""
+
+    def __init__(self, error: Exception) -> None:
+        super().__init__()
+        self.error = error
+
+    def get_videos(self, video_ids: list[str]) -> list[dict[str, Any]]:
+        raise self.error
+
+
+def _make_app(
+    db_path: Path,
+    fake: FakeYouTubeAPI,
+    *,
+    authenticated: bool = True,
+) -> Flask:
+    app = create_app(
+        {
+            "TESTING": True,
+            "DATABASE_PATH": str(db_path),
+            "YT_CLIENT_ID": "test-client-id",
+            "YT_CLIENT_SECRET": "test-client-secret",
+            "YOUTUBE_CLIENT_FACTORY": lambda: fake,
+        }
+    )
+    if authenticated:
+        with app.app_context():
+            auth.save_refresh_token("refresh-token")
+    return app
+
+
+@pytest.fixture
+def fake() -> FakeYouTubeAPI:
+    return FakeYouTubeAPI()
+
+
+@pytest.fixture
+def app(db_path: Path, fake: FakeYouTubeAPI) -> Flask:
+    return _make_app(db_path, fake)
+
+
+@pytest.fixture
+def client(app: Flask) -> FlaskClient:
+    return app.test_client()
+
+
+def _snapshot(db_path: Path) -> dict[str, int]:
+    with closing(db.connect(db_path)) as conn:
+        return {
+            table: conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] for table in TABLES
+        }
+
+
+def _memberships(db_path: Path) -> list[tuple[str, str, int]]:
+    with closing(db.connect(db_path)) as conn:
+        rows = conn.execute(
+            """
+            SELECT playlist_id, video_id, position FROM playlist_videos
+            ORDER BY playlist_id, position, video_id
+            """
+        )
+        return [(row["playlist_id"], row["video_id"], row["position"]) for row in rows]
+
+
+def _last_sync_at(db_path: Path) -> str | None:
+    with closing(db.connect(db_path)) as conn:
+        return sync.get_last_sync_at(conn)
+
+
+def test_sync_returns_summary_and_records_last_sync_at(
+    client: FlaskClient,
+    fake: FakeYouTubeAPI,
+    db_path: Path,
+) -> None:
+    fake.add_playlist("p1", "One")
+    for video_id in ("v1", "v2"):
+        fake.add_video(video_id)
+        fake.add_to_playlist("p1", video_id)
+
+    response = client.post("/api/sync")
+
+    assert response.status_code == 200
+    body = response.get_json()
+    assert body["playlists_added"] == 1
+    assert body["playlists_updated"] == 0
+    assert body["playlists_removed"] == 0
+    assert body["videos_added"] == 2
+    assert body["videos_updated"] == 0
+    assert body["videos_unavailable"] == 0
+    assert body["memberships_added"] == 2
+    assert body["memberships_updated"] == 0
+    assert body["memberships_removed"] == 0
+
+    stored = _last_sync_at(db_path)
+    assert stored is not None
+    assert body["last_sync_at"] == stored
+    assert datetime.fromisoformat(body["last_sync_at"]).tzinfo is not None
+    assert _memberships(db_path) == [("p1", "v1", 0), ("p1", "v2", 1)]
+
+
+def test_second_sync_reconciles_further_changes(
+    client: FlaskClient,
+    fake: FakeYouTubeAPI,
+    db_path: Path,
+) -> None:
+    fake.add_playlist("p1", "One")
+    fake.add_video("v1")
+    fake.add_video("v2")
+    fake.add_to_playlist("p1", "v1")
+    fake.add_to_playlist("p1", "v2")
+
+    first = client.post("/api/sync")
+    assert first.status_code == 200
+    first_sync_at = first.get_json()["last_sync_at"]
+
+    fake.add_video("v3")
+    fake.set_playlist_items("p1", ["v1", "v3"])
+
+    second = client.post("/api/sync")
+
+    assert second.status_code == 200
+    body = second.get_json()
+    assert body["playlists_added"] == 0
+    assert body["videos_added"] == 1
+    assert body["memberships_added"] == 1
+    assert body["memberships_removed"] == 1
+    assert body["last_sync_at"] >= first_sync_at
+    assert body["last_sync_at"] == _last_sync_at(db_path)
+    assert _memberships(db_path) == [("p1", "v1", 0), ("p1", "v3", 1)]
+
+
+def test_sync_without_token_returns_structured_401(
+    db_path: Path,
+    fake: FakeYouTubeAPI,
+) -> None:
+    client = _make_app(db_path, fake, authenticated=False).test_client()
+
+    response = client.post("/api/sync")
+
+    assert response.status_code == 401
+    body = response.get_json()
+    assert body["error"] == "unauthorized"
+    assert body["message"]
+    assert fake.playlist_requests == 0
+    assert _snapshot(db_path) == dict.fromkeys(TABLES, 0)
+
+
+def test_upstream_failure_returns_structured_502_and_rolls_back(
+    db_path: Path,
+    youtube_http_error: Callable[..., HttpError],
+) -> None:
+    fake = FailingYouTubeAPI(youtube_http_error(503, "backend down"))
+    fake.add_playlist("p1", "One")
+    fake.add_video("v1")
+    fake.add_to_playlist("p1", "v1")
+    client = _make_app(db_path, fake).test_client()
+
+    response = client.post("/api/sync")
+
+    assert response.status_code == 502
+    body = response.get_json()
+    assert body["error"] == "youtube_error"
+    assert body["message"] == "YouTube rejected the request: backend down"
+    assert body["details"]["status"] == 503
+    # The playlist insert happened before videos.list failed, then rolled back.
+    assert _snapshot(db_path) == dict.fromkeys(TABLES, 0)
+    assert _last_sync_at(db_path) is None

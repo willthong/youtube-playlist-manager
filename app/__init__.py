@@ -23,6 +23,7 @@ def create_app(config: dict[str, object] | None = None) -> Flask:
         app.config.update(config)
 
     from app import db
+    from app.api import document_auth_routes
     from app.api import init_app as init_api
     from app.auth import bp as auth_bp
     from app.routes import bp
@@ -31,6 +32,9 @@ def create_app(config: dict[str, object] | None = None) -> Flask:
     init_api(app)
     app.register_blueprint(auth_bp)
     app.register_blueprint(bp)
+    # The auth routes are plain Flask redirects, so they are documented after
+    # registration has put their rules on the URL map.
+    document_auth_routes(app)
     return app
 
 
