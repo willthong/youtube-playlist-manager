@@ -14,13 +14,20 @@ def create_app(config: dict[str, object] | None = None) -> Flask:
     """Build and configure the Flask application."""
     app = Flask(__name__)
     app.config["DATABASE_PATH"] = os.environ.get("DATABASE_PATH", "/data/app.db")
+    app.config["YT_CLIENT_ID"] = os.environ.get("YT_CLIENT_ID", "")
+    app.config["YT_CLIENT_SECRET"] = os.environ.get("YT_CLIENT_SECRET", "")
+    app.config["YT_REDIRECT_URI"] = os.environ.get(
+        "YT_REDIRECT_URI", "http://localhost:8000/auth/oauth2callback"
+    )
     if config:
         app.config.update(config)
 
     from app import db
+    from app.auth import bp as auth_bp
     from app.routes import bp
 
     db.init_app(app)
+    app.register_blueprint(auth_bp)
     app.register_blueprint(bp)
     return app
 

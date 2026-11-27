@@ -1,0 +1,172 @@
+"""Tests for the Google OAuth2 flow, token storage and route guard."""
+
+from __future__ import annotations
+
+from contextlib import closing
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+import pytest
+from flask import Flask
+from flask.testing import FlaskClient
+
+from app import auth, create_app, db, youtube_client
+
+
+@pytest.fixture
+def app(db_path: Path) -> Flask:
+    return create_app(
+        {
+            "TESTING": True,
+            "DATABASE_PATH": str(db_path),
+            "YT_CLIENT_ID": "test-client-id",
+            "YT_CLIENT_SECRET": "test-client-secret",
+            "YT_REDIRECT_URI": "http://localhost:8000/auth/oauth2callback",
+        }
+    )
+
+
+@pytest.fixture
+def client(app: Flask) -> FlaskClient:
+    return app.test_client()
+
+
+def _stored_tokens(db_path: Path) -> list[str]:
+    with closing(db.connect(db_path)) as conn:
+        return [
+            row["refresh_token"]
+            for row in conn.execute("SELECT refresh_token FROM auth ORDER BY rowid")
+        ]
+
+
+def test_login_redirects_to_google_consent_with_required_params(
+    client: FlaskClient,
+) -> None:
+    response = client.get("/auth/login")
+
+    assert response.status_code == 302
+    location = response.headers["Location"]
+    parsed = urlparse(location)
+    params = parse_qs(parsed.query)
+
+    assert parsed.scheme == "https"
+    assert parsed.netloc == "accounts.google.com"
+    assert params["response_type"] == ["code"]
+    assert params["client_id"] == ["test-client-id"]
+    assert params["redirect_uri"] == ["http://localhost:8000/auth/oauth2callback"]
+    assert params["scope"] == [auth.SCOPES[0]]
+    assert params["access_type"] == ["offline"]
+    assert params["prompt"] == ["consent"]
+
+
+def test_callback_persists_refresh_token_and_redirects(
+    client: FlaskClient,
+    db_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(auth, "exchange_code", lambda code: "refresh-token-1")
+
+    response = client.get("/auth/oauth2callback?code=authorization-code")
+
+    assert response.status_code == 302
+    assert response.headers["Location"] == "/"
+    assert _stored_tokens(db_path) == ["refresh-token-1"]
+
+
+def test_second_callback_updates_the_single_auth_row(
+    client: FlaskClient,
+    db_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(auth, "exchange_code", lambda code: "refresh-token-1")
+    client.get("/auth/oauth2callback?code=first")
+
+    monkeypatch.setattr(auth, "exchange_code", lambda code: "refresh-token-2")
+    client.get("/auth/oauth2callback?code=second")
+
+    assert _stored_tokens(db_path) == ["refresh-token-2"]
+
+
+def test_callback_without_code_redirects_to_login(client: FlaskClient) -> None:
+    response = client.get("/auth/oauth2callback")
+
+    assert response.status_code == 302
+    assert response.headers["Location"] == "/auth/login"
+
+
+def test_guard_redirects_to_login_when_no_token(client: FlaskClient) -> None:
+    response = client.get("/")
+
+    assert response.status_code == 302
+    assert response.headers["Location"] == "/auth/login"
+
+
+def test_guard_allows_request_after_token_is_stored(app: Flask, client: FlaskClient) -> None:
+    with app.app_context():
+        auth.save_refresh_token("refresh-token")
+
+    response = client.get("/")
+
+    assert response.status_code == 200
+
+
+def test_healthz_stays_unguarded(client: FlaskClient) -> None:
+    response = client.get("/healthz")
+
+    assert response.status_code == 200
+    assert response.get_json() == {"status": "ok"}
+
+
+def test_credentials_factory_uses_stored_refresh_token(app: Flask) -> None:
+    with app.app_context():
+        auth.save_refresh_token("stored-token")
+
+        credentials = youtube_client.get_credentials()
+
+        assert credentials is not None
+        assert credentials.refresh_token == "stored-token"
+        assert credentials.client_id == "test-client-id"
+        assert credentials.client_secret == "test-client-secret"
+        assert credentials.token is None
+        assert credentials.scopes == list(auth.SCOPES)
+
+
+def test_service_factory_builds_with_stored_credentials(
+    app: Flask,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: dict[str, object] = {}
+    service = object()
+
+    def fake_build(
+        service_name: str,
+        version: str,
+        *,
+        credentials: object,
+        **kwargs: object,
+    ) -> object:
+        calls.update(
+            service_name=service_name,
+            version=version,
+            credentials=credentials,
+            kwargs=kwargs,
+        )
+        return service
+
+    monkeypatch.setattr(youtube_client, "build", fake_build)
+
+    with app.app_context():
+        auth.save_refresh_token("stored-token")
+
+        assert youtube_client.build_youtube_service() is service
+
+    assert calls["service_name"] == "youtube"
+    assert calls["version"] == "v3"
+    credentials = calls["credentials"]
+    assert getattr(credentials, "refresh_token", None) == "stored-token"
+    assert calls["kwargs"] == {"cache_discovery": False}
+
+
+def test_service_factory_without_token_raises(app: Flask) -> None:
+    with app.app_context(), pytest.raises(youtube_client.MissingCredentialsError):
+        youtube_client.build_youtube_service()

@@ -8,6 +8,8 @@ dependencies = [
     "flask>=3.0",
     "flask-smorest>=0.44",
     "google-api-python-client>=2.100",
+    "google-auth>=2.63.1",
+    "google-auth-oauthlib>=1.5.0",
     "marshmallow>=3.20",
     "requests>=2.31",
 ]
