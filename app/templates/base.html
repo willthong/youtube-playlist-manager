@@ -25,6 +25,7 @@
     data-create-playlist-url="/api/playlists"
     data-sync-url="/api/sync"
     data-reload-after-sync="true"
+    data-playlist-id="{{ active_playlist_id or '' }}"
   >
     <div class="app-shell">
       <aside class="sidebar" aria-label="Playlists and actions">
@@ -55,6 +56,8 @@
               <a
                 href="{{ url_for('main.playlist_view', playlist_id=playlist.id) }}"
                 class="playlist-link{% if active_playlist_id == playlist.id %} is-active{% endif %}"
+                data-drop-target="playlist"
+                data-playlist-id="{{ playlist.id }}"
                 {% if active_playlist_id == playlist.id %}aria-current="page"{% endif %}
               >
                 <span class="playlist-title">{{ playlist.title or 'Untitled playlist' }}</span>
@@ -132,5 +135,6 @@
     </md-dialog>
 
     <script type="module" src="{{ url_for('static', filename='js/app.js') }}"></script>
+    {% block scripts %}{% endblock %}
   </body>
 </html>

@@ -25,6 +25,7 @@ SIDEBAR_MARKERS = (
     'id="main-content"',
 )
 PLAYLIST_LINK_RE = re.compile(r'<a\b[^>]*href="/playlists/(?P<id>[^"]+)"[^>]*>', re.DOTALL)
+ROW_RE = re.compile(r'<tr\b[^>]*data-video-id="(?P<id>[^"]+)"[^>]*>', re.DOTALL)
 
 
 def _make_app(db_path: Path, fake: FakeYouTubeAPI, *, authenticated: bool = True) -> Flask:
@@ -72,6 +73,50 @@ def _seed_playlists(
                 (playlist_id, title, published_at, f"etag-{playlist_id}"),
             )
         conn.commit()
+
+
+def _seed_playlist_videos(
+    app: Flask,
+    playlist_id: str,
+    videos: list[dict[str, object]],
+) -> None:
+    """Insert videos, memberships and notes without going through sync."""
+    with app.app_context():
+        conn = db.get_db()
+        for video in videos:
+            conn.execute(
+                """
+                INSERT INTO videos (id, title, channel, duration, status)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (
+                    video["id"],
+                    video.get("title"),
+                    video.get("channel"),
+                    video.get("duration"),
+                    video.get("status", "available"),
+                ),
+            )
+            conn.execute(
+                """
+                INSERT INTO playlist_videos (playlist_id, video_id, position)
+                VALUES (?, ?, ?)
+                """,
+                (playlist_id, video["id"], video["position"]),
+            )
+            if video.get("note") is not None:
+                conn.execute(
+                    """
+                    INSERT INTO notes (video_id, note, updated_at)
+                    VALUES (?, ?, ?)
+                    """,
+                    (video["id"], video["note"], "2024-05-05T00:00:00+00:00"),
+                )
+        conn.commit()
+
+
+def _row_ids(html: str) -> list[str]:
+    return [match["id"] for match in ROW_RE.finditer(html)]
 
 
 def _assert_sidebar(html: str) -> None:
@@ -206,3 +251,186 @@ def test_server_rendered_html_escapes_malicious_playlist_titles_and_notes(
 
     assert note not in rendered
     assert "&lt;img" in rendered
+
+
+def test_playlist_page_renders_ordered_rows_with_all_columns(
+    app: Flask,
+    client: FlaskClient,
+) -> None:
+    _seed_playlists(app, [("p1", "Roadtrip")])
+    _seed_playlist_videos(
+        app,
+        "p1",
+        [
+            {
+                "id": "v2",
+                "title": "Second video",
+                "channel": "Second Channel",
+                "duration": 245,
+                "position": 1,
+                "note": "A second note",
+            },
+            {
+                "id": "v1",
+                "title": "First video",
+                "channel": "First Channel",
+                "duration": 3723,
+                "position": 0,
+                "note": "A first note",
+            },
+            {
+                "id": "v3",
+                "title": "Gone video",
+                "channel": "Gone Channel",
+                "duration": 65,
+                "position": 2,
+                "status": "unavailable",
+            },
+        ],
+    )
+
+    html = client.get("/playlists/p1").get_data(as_text=True)
+
+    assert _row_ids(html) == ["v1", "v2", "v3"]
+    tags = {match["id"]: match.group(0) for match in ROW_RE.finditer(html)}
+    assert 'data-position="0"' in tags["v1"]
+    assert 'data-position="1"' in tags["v2"]
+    assert 'data-position="2"' in tags["v3"]
+    for tag in tags.values():
+        assert 'data-playlist-id="p1"' in tag
+        assert 'draggable="true"' in tag
+
+    for heading in ("Title", "Channel", "Duration", "Status", "Note", "Actions"):
+        assert heading in html
+    assert "First video" in html
+    assert "First Channel" in html
+    assert "1:02:03" in html
+    assert "4:05" in html
+    assert "1:05" in html
+    assert "A first note" in html
+    assert "A second note" in html
+    assert "status-available" in html
+    assert "status-unavailable" in html
+    assert ">available<" in html
+    assert ">unavailable<" in html
+
+
+def test_index_renders_the_first_playlists_rows(app: Flask, client: FlaskClient) -> None:
+    _seed_playlists(app, [("p1", "One"), ("p2", "Two")])
+    _seed_playlist_videos(
+        app,
+        "p1",
+        [{"id": "v1", "title": "First", "position": 0}],
+    )
+    _seed_playlist_videos(
+        app,
+        "p2",
+        [{"id": "v2", "title": "Second", "position": 0}],
+    )
+
+    html = client.get("/").get_data(as_text=True)
+
+    assert _row_ids(html) == ["v1"]
+    assert "First" in html
+    assert "Second" not in html
+
+
+def test_sidebar_links_are_drop_targets_and_copy_move_hint_is_visible(
+    app: Flask,
+    client: FlaskClient,
+) -> None:
+    _seed_playlists(app, [("p1", "One"), ("p2", "Two")])
+
+    html = client.get("/playlists/p1").get_data(as_text=True)
+
+    tags = {match["id"]: match.group(0) for match in PLAYLIST_LINK_RE.finditer(html)}
+    for playlist_id in ("p1", "p2"):
+        assert 'data-drop-target="playlist"' in tags[playlist_id]
+        assert f'data-playlist-id="{playlist_id}"' in tags[playlist_id]
+    assert 'data-playlist-id="p1"' in html
+    assert "Drag to a playlist to copy" in html
+    assert "hold Shift to move" in html
+
+
+def test_bulk_toolbar_select_all_and_destination_dialog_markup(
+    app: Flask,
+    client: FlaskClient,
+) -> None:
+    _seed_playlists(app, [("p1", "One"), ("p2", "Two")])
+    _seed_playlist_videos(
+        app,
+        "p1",
+        [{"id": "v1", "title": "First", "position": 0}],
+    )
+
+    html = client.get("/playlists/p1").get_data(as_text=True)
+
+    assert 'id="bulk-toolbar"' in html
+    assert 'data-bulk-action="copy"' in html
+    assert 'data-bulk-action="move"' in html
+    assert 'data-bulk-action="remove"' in html
+    assert "Copy to…" in html
+    assert "Move to…" in html
+    assert "Remove from playlist" in html
+    assert 'id="select-all"' in html
+    assert "data-select-all" in html
+    assert 'id="bulk-destination-dialog"' in html
+
+    dialog = html[html.index('id="bulk-destination-dialog"') :]
+    dialog = dialog[: dialog.index("</md-dialog>")]
+    assert 'data-destination-playlist-id="p2"' in dialog
+    assert 'data-destination-playlist-id="p1"' not in dialog
+
+
+def test_empty_playlist_renders_an_empty_state(app: Flask, client: FlaskClient) -> None:
+    _seed_playlists(app, [("p1", "Empty")])
+
+    for path in ("/", "/playlists/p1"):
+        html = client.get(path).get_data(as_text=True)
+        assert _row_ids(html) == []
+        assert 'id="playlist-empty-row"' in html
+        assert "This playlist is empty" in html
+        assert "No videos in this playlist" in html
+
+
+def test_malicious_video_fields_are_escaped(app: Flask, client: FlaskClient) -> None:
+    title = '<script>alert("video")</script>'
+    channel = "<img src=x onerror=\"alert('channel')\">"
+    note = "<img src=x onerror=\"alert('note')\">"
+    _seed_playlists(app, [("p1", "One")])
+    _seed_playlist_videos(
+        app,
+        "p1",
+        [
+            {
+                "id": "v1",
+                "title": title,
+                "channel": channel,
+                "duration": 60,
+                "position": 0,
+                "note": note,
+            }
+        ],
+    )
+
+    html = client.get("/playlists/p1").get_data(as_text=True)
+
+    assert title not in html
+    assert channel not in html
+    assert note not in html
+    assert "&lt;script&gt;" in html
+    assert "&lt;img" in html
+
+
+def test_playlist_js_module_is_referenced_and_served(app: Flask, client: FlaskClient) -> None:
+    _seed_playlists(app, [("p1", "One")])
+
+    for path in ("/", "/playlists/p1"):
+        html = client.get(path).get_data(as_text=True)
+        assert "/static/js/playlist.js" in html
+
+    script = PROJECT_ROOT / "app" / "static" / "js" / "playlist.js"
+    assert script.is_file()
+    served = client.get("/static/js/playlist.js")
+    assert served.status_code == 200
+    assert "javascript" in served.content_type

@@ -26,10 +26,12 @@ def create_app(config: dict[str, object] | None = None) -> Flask:
     from app.api import document_auth_routes
     from app.api import init_app as init_api
     from app.auth import bp as auth_bp
-    from app.routes import bp
+    from app.routes import bp, format_duration
 
     db.init_app(app)
     init_api(app)
+    app.add_template_filter(format_duration, "duration")
+    app.add_template_filter(format_duration, "format_duration")
     app.register_blueprint(auth_bp)
     app.register_blueprint(bp)
     # The auth routes are plain Flask redirects, so they are documented after

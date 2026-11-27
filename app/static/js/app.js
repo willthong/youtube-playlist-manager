@@ -118,7 +118,7 @@ function setLastSync(value) {
   lastSync.append(time);
 }
 
-function openDialog(dialog) {
+export function openDialog(dialog) {
   if (typeof dialog.show === "function") {
     dialog.show();
   } else {
@@ -126,7 +126,7 @@ function openDialog(dialog) {
   }
 }
 
-function closeDialog(dialog) {
+export function closeDialog(dialog) {
   if (typeof dialog.close === "function") {
     dialog.close();
   } else {
@@ -258,7 +258,9 @@ function initSearchForm() {
 export const App = {
   apiFetch,
   clearBanner,
+  closeDialog,
   formatTimestamp,
+  openDialog,
   showBanner,
   showError,
   showSnackbar,

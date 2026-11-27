@@ -11,6 +11,8 @@ from __future__ import annotations
 import sqlite3
 from typing import Any
 
+from app.notes import attach_notes
+
 #: Playlist columns mirrored from the YouTube resource.
 PLAYLIST_FIELDS: tuple[str, ...] = ("id", "title", "published_at", "etag")
 
@@ -36,6 +38,41 @@ def get_playlist(conn: sqlite3.Connection, playlist_id: str) -> dict[str, Any] |
         (playlist_id,),
     ).fetchone()
     return dict(row) if row is not None else None
+
+
+def list_playlist_videos(
+    conn: sqlite3.Connection,
+    playlist_id: str,
+) -> list[dict[str, Any]]:
+    """Return a playlist's videos in display order, with their local notes.
+
+    Rows come from ``playlist_videos`` joined to ``videos`` and are ordered by
+    the zero-based ``position`` (nulls last, then insertion order). The video
+    payloads are passed through :func:`app.notes.attach_notes` so every row has
+    ``note``/``note_updated_at`` without a query per row.
+    """
+    rows = conn.execute(
+        """
+        SELECT
+            pv.playlist_id,
+            pv.position,
+            v.id,
+            v.title,
+            v.channel,
+            v.channel_id,
+            v.duration,
+            v.published_at,
+            v.thumbnail_url,
+            v.status,
+            v.etag
+        FROM playlist_videos AS pv
+        JOIN videos AS v ON v.id = pv.video_id
+        WHERE pv.playlist_id = ?
+        ORDER BY pv.position IS NULL, pv.position, pv.rowid
+        """,
+        (playlist_id,),
+    )
+    return attach_notes(conn, [dict(row) for row in rows])
 
 
 def playlist_from_resource(resource: dict[str, Any]) -> dict[str, Any]:

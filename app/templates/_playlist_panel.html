@@ -3,7 +3,123 @@
   <h1>{{ playlist.title or 'Untitled playlist' }}</h1>
 </header>
 
-<section class="placeholder-card" aria-labelledby="playlist-placeholder-title">
-  <h2 id="playlist-placeholder-title">Playlist contents</h2>
-  <p>The sortable video table, drag-and-drop ordering and bulk actions arrive in issue #11.</p>
+<section class="playlist-panel" aria-labelledby="playlist-contents-title">
+  <div class="playlist-panel-header">
+    <h2 id="playlist-contents-title">Playlist contents</h2>
+    <p class="drag-hint">
+      Drag a row to reorder. Drag to a playlist to copy · hold Shift to move.
+    </p>
+  </div>
+
+  <div id="bulk-toolbar" class="bulk-toolbar" data-bulk-toolbar hidden>
+    <span id="bulk-count" class="bulk-count" aria-live="polite">0 selected</span>
+    <div class="bulk-actions">
+      <button type="button" class="bulk-action" data-bulk-action="copy">Copy to…</button>
+      <button type="button" class="bulk-action" data-bulk-action="move">Move to…</button>
+      <button type="button" class="bulk-action bulk-action-danger" data-bulk-action="remove">
+        Remove from playlist
+      </button>
+    </div>
+  </div>
+
+  <div class="table-scroll">
+    <table
+      id="playlist-table"
+      class="playlist-table"
+      data-playlist-id="{{ playlist.id }}"
+      aria-label="Videos in {{ playlist.title or 'Untitled playlist' }}"
+    >
+      <thead>
+        <tr>
+          <th scope="col" class="col-checkbox">
+            <input
+              type="checkbox"
+              id="select-all"
+              class="select-all"
+              data-select-all
+              aria-label="Select all videos"
+            >
+          </th>
+          <th scope="col">Title</th>
+          <th scope="col">Channel</th>
+          <th scope="col">Duration</th>
+          <th scope="col">Status</th>
+          <th scope="col">Note</th>
+          <th scope="col">Actions</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for video in videos %}
+        {% set position = video.position if video.position is not none else loop.index0 %}
+        <tr
+          class="video-row{% if video.status == 'unavailable' %} is-unavailable{% endif %}"
+          data-video-id="{{ video.id }}"
+          data-position="{{ position }}"
+          data-playlist-id="{{ playlist.id }}"
+          draggable="true"
+        >
+          <td class="col-checkbox">
+            <input
+              type="checkbox"
+              class="row-checkbox"
+              data-row-checkbox
+              data-video-id="{{ video.id }}"
+              aria-label="Select {{ video.title or 'Untitled video' }}"
+            >
+          </td>
+          <td class="video-title">{{ video.title or 'Untitled video' }}</td>
+          <td class="video-channel">{{ video.channel or '' }}</td>
+          <td class="video-duration">{{ video.duration | duration }}</td>
+          <td>
+            <span
+              class="status-badge status-{{ video.status }}"
+              data-status="{{ video.status }}"
+            >{{ video.status }}</span>
+          </td>
+          <td class="video-note">{{ video.note or '' }}</td>
+          <td class="video-actions">
+            <button
+              type="button"
+              class="row-action"
+              data-row-action="remove"
+              data-video-id="{{ video.id }}"
+            >Remove</button>
+          </td>
+        </tr>
+        {% endfor %}
+        {% if not videos %}
+        <tr id="playlist-empty-row">
+          <td colspan="7">
+            No videos in this playlist yet. This playlist is empty — drag a video
+            here from another playlist or press <strong>Sync now</strong>.
+          </td>
+        </tr>
+        {% endif %}
+      </tbody>
+    </table>
+  </div>
 </section>
+
+<md-dialog id="bulk-destination-dialog" aria-label="Choose a destination playlist">
+  <div slot="headline" id="bulk-destination-title">Choose a destination playlist</div>
+  <div slot="content" class="destination-options" id="bulk-destination-options">
+    {% set destinations = playlists | rejectattr('id', 'equalto', playlist.id) | list %}
+    {% if destinations %}
+      {% for destination in destinations %}
+      <button
+        type="button"
+        class="destination-option"
+        data-destination-playlist-id="{{ destination.id }}"
+      >
+        <span class="destination-title">{{ destination.title or 'Untitled playlist' }}</span>
+        <span class="destination-count">{{ destination.video_count }}</span>
+      </button>
+      {% endfor %}
+    {% else %}
+    <p class="destination-empty">No other playlists are available.</p>
+    {% endif %}
+  </div>
+  <div slot="actions">
+    <md-text-button id="bulk-destination-cancel" type="button">Cancel</md-text-button>
+  </div>
+</md-dialog>

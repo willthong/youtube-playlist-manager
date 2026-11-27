@@ -5,3 +5,7 @@
 {% block main %}
   {% include "_playlist_panel.html" %}
 {% endblock %}
+
+{% block scripts %}
+  <script type="module" src="{{ url_for('static', filename='js/playlist.js') }}"></script>
+{% endblock %}
