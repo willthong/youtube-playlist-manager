@@ -63,7 +63,9 @@ cp .env.example .env
 # Fill in YT_CLIENT_ID and YT_CLIENT_SECRET from the OAuth client, and set a
 # unique SECRET_KEY (see the comment in .env.example for a generator command).
 $EDITOR .env
-docker compose up --build
+# Pulls the published image. Use `docker compose up --build` to build from this
+# checkout instead.
+docker compose up
 ```
 
 Open <http://localhost:8000> (or your configured `PORT`). The first visit sends
@@ -73,6 +75,21 @@ require consent again.
 
 Stop the stack with `docker compose down` (data is kept). To delete the database
 and refresh token as well, use `docker compose down -v`.
+
+## Prebuilt images (GHCR)
+
+CI publishes multi-arch (`linux/amd64`, `linux/arm64`) images to the GitHub
+Container Registry on every push to `main` and on `v*` tags:
+
+- `ghcr.io/willthong/youtube-playlist-manager:latest` — latest `main`
+- `ghcr.io/willthong/youtube-playlist-manager:sha-<full-commit>` — exact commit
+- `ghcr.io/willthong/youtube-playlist-manager:<version>` — `v*` tags
+
+`docker compose up` pulls `YTPM_IMAGE` (default `:latest`) and builds from the
+cloned source only if the image cannot be pulled. `docker compose up --build`
+always builds from source. The package is public, so pulling needs no login; if
+you mirror it privately, run `docker login ghcr.io` first (a
+`read:packages` token is enough).
 
 ## Configuration
 
@@ -88,6 +105,7 @@ All settings come from environment variables, normally via `.env`:
 | `DATABASE_PATH` | none | Explicit SQLite file path. Takes precedence over `DATA_DIR`. Compose uses `/data/app.db`. |
 | `PORT` | `8000` | Host and container port. |
 | `HOST` | `0.0.0.0` | Bind interface. Use `127.0.0.1` to stay on this machine. |
+| `YTPM_IMAGE` | `ghcr.io/willthong/youtube-playlist-manager:latest` | Compose image to pull. Pin a tag or SHA for reproducible deployments. |
 
 SQLite location precedence: `DATABASE_PATH` -> `$DATA_DIR/app.db` ->
 `/data/app.db`.

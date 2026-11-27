@@ -1,7 +1,10 @@
 services:
   web:
+    # Prefer the published image (pulled by default); `docker compose up --build`
+    # rebuilds from source instead. Override YTPM_IMAGE to pin a version or use
+    # your own fork's package.
+    image: ${YTPM_IMAGE:-ghcr.io/willthong/youtube-playlist-manager:latest}
     build: .
-    image: youtube-playlist-manager:local
     ports:
       # PORT can be changed in .env; the container listens on the same port.
       - "${PORT:-8000}:${PORT:-8000}"

@@ -40,6 +40,7 @@ def test_env_example_documents_optional_overrides() -> None:
 
     assert re.search(r"^HOST=\S+$", text, re.MULTILINE)
     assert re.search(r"^#\s*DATABASE_PATH=", text, re.MULTILINE)
+    assert re.search(r"^YTPM_IMAGE=\S+$", text, re.MULTILINE)
 
 
 def test_env_example_uses_placeholders_not_real_secrets() -> None:
@@ -155,3 +156,28 @@ def test_readme_keeps_the_error_handling_section() -> None:
     assert "## Error handling" in text
     assert "502 youtube_error" in text
     assert "non-blocking app banner" in text
+
+
+def test_compose_pulls_the_published_ghcr_image_with_build_fallback() -> None:
+    text = _text(COMPOSE)
+
+    assert "ghcr.io/willthong/youtube-playlist-manager" in text
+    assert "YTPM_IMAGE" in text
+    assert re.search(r"^\s+build:\s*\.\s*$", text, re.MULTILINE)
+
+
+def test_ci_publishes_multi_arch_images_to_ghcr() -> None:
+    text = _text(ROOT / ".github" / "workflows" / "ci.yml")
+
+    assert "packages: write" in text
+    assert "docker/build-push-action@v6" in text
+    assert "docker/login-action@v3" in text
+    assert "platforms: linux/amd64,linux/arm64" in text
+    assert "ghcr.io" in text
+
+
+def test_readme_documents_prebuilt_images() -> None:
+    text = _text(README).lower()
+
+    assert "ghcr.io/willthong/youtube-playlist-manager" in text
+    assert "docker compose up --build" in text
