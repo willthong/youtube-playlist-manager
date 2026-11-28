@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
@@ -10,6 +12,7 @@ from types import SimpleNamespace
 from urllib.parse import parse_qs, urlparse
 
 import pytest
+import requests
 from flask import Flask
 from flask.testing import FlaskClient
 
@@ -88,6 +91,82 @@ def test_second_callback_updates_the_single_auth_row(
     client.get("/auth/oauth2callback?code=second")
 
     assert _stored_tokens(db_path) == ["refresh-token-2"]
+
+
+def _s256_challenge(verifier: str) -> str:
+    digest = hashlib.sha256(verifier.encode("ascii")).digest()
+    return base64.urlsafe_b64encode(digest).decode("ascii").rstrip("=")
+
+
+def test_callback_sends_code_verifier_matching_the_login_challenge(
+    client: FlaskClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    consent = client.get("/auth/login")
+    assert consent.status_code == 302
+    challenge = parse_qs(urlparse(consent.headers["Location"]).query)["code_challenge"][0]
+
+    token_requests: list[requests.PreparedRequest] = []
+
+    def stub_send(
+        session: requests.Session,
+        request: requests.PreparedRequest,
+        **kwargs: object,
+    ) -> requests.Response:
+        token_requests.append(request)
+        response = requests.Response()
+        response.status_code = 200
+        response.request = request
+        response.url = request.url
+        response.headers["Content-Type"] = "application/json"
+        response._content = json.dumps(
+            {
+                "access_token": "access-token",
+                "refresh_token": "refresh-token",
+                "expires_in": 3600,
+                "token_type": "Bearer",
+                "scope": " ".join(auth.SCOPES),
+            }
+        ).encode()
+        return response
+
+    monkeypatch.setattr(requests.Session, "send", stub_send)
+
+    callback = client.get("/auth/oauth2callback?code=authorization-code")
+
+    assert callback.status_code == 302
+    assert len(token_requests) == 1
+    token_request = token_requests[0]
+    assert token_request.url == auth.GOOGLE_TOKEN_URI
+    body = parse_qs(token_request.body or "")
+    assert "code_verifier" in body, f"token request omitted code_verifier: {body}"
+    assert _s256_challenge(body["code_verifier"][0]) == challenge
+
+
+def test_callback_without_pending_consent_redirects_to_login_without_token_request(
+    app: Flask,
+    client: FlaskClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    token_requests: list[requests.PreparedRequest] = []
+
+    def stub_send(
+        session: requests.Session,
+        request: requests.PreparedRequest,
+        **kwargs: object,
+    ) -> requests.Response:
+        token_requests.append(request)
+        raise AssertionError("token endpoint must not be called without pending consent")
+
+    monkeypatch.setattr(requests.Session, "send", stub_send)
+
+    response = client.get("/auth/oauth2callback?code=authorization-code")
+
+    assert response.status_code == 302
+    assert response.headers["Location"] == "/auth/login"
+    assert token_requests == []
+    with app.app_context():
+        assert auth.get_refresh_token() is None
 
 
 def test_callback_without_code_redirects_to_login(client: FlaskClient) -> None:

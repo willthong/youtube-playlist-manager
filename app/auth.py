@@ -13,7 +13,7 @@ from datetime import UTC, datetime
 from functools import wraps
 from typing import Any
 
-from flask import Blueprint, current_app, redirect, request, url_for
+from flask import Blueprint, current_app, redirect, request, session, url_for
 from google_auth_oauthlib.flow import Flow
 
 from app.db import get_db
@@ -27,6 +27,9 @@ GOOGLE_AUTH_URI = "https://accounts.google.com/o/oauth2/auth"
 GOOGLE_TOKEN_URI = "https://oauth2.googleapis.com/token"
 
 DEFAULT_REDIRECT_URI = "http://localhost:8000/auth/oauth2callback"
+
+#: Session key holding the PKCE verifier between login and callback.
+CODE_VERIFIER_SESSION_KEY = "code_verifier"
 
 
 def build_flow() -> Flow:
@@ -47,16 +50,28 @@ def build_flow() -> Flow:
 
 
 def authorization_url() -> str:
-    """Return the Google consent URL for the configured client."""
+    """Return the Google consent URL, keeping its PKCE verifier in the session."""
     flow = build_flow()
     url, _state = flow.authorization_url(access_type="offline", prompt="consent")
+    session[CODE_VERIFIER_SESSION_KEY] = flow.code_verifier
     return url
 
 
 def exchange_code(code: str) -> str | None:
-    """Exchange an authorization code and return its refresh token."""
+    """Exchange an authorization code and return its refresh token.
+
+    Returns ``None`` without contacting Google when no consent is pending, so
+    the caller can send the browser back through the login flow.
+    """
+    code_verifier = session.get(CODE_VERIFIER_SESSION_KEY)
+    if code_verifier is None:
+        return None
+
     flow = build_flow()
-    flow.fetch_token(code=code)
+    flow.fetch_token(code=code, code_verifier=code_verifier)
+    # Only consume the verifier once Google accepts it: a transient failure
+    # must leave the pending consent intact for a retry.
+    session.pop(CODE_VERIFIER_SESSION_KEY, None)
     return flow.credentials.refresh_token
 
 
@@ -117,6 +132,7 @@ def oauth2callback() -> Any:
         return redirect(url_for("auth.login"))
 
     token = exchange_code(code)
-    if token:
-        save_refresh_token(token)
+    if token is None:
+        return redirect(url_for("auth.login"))
+    save_refresh_token(token)
     return redirect("/")
