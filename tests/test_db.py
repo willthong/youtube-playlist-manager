@@ -102,6 +102,32 @@ def test_schema_version_is_recorded(db_path: Path) -> None:
         assert db.ensure_schema(conn) == db.SCHEMA_VERSION
 
 
+def test_playlists_default_to_visible(db_path: Path) -> None:
+    db.init_db(db_path)
+
+    with closing(db.connect(db_path)) as conn:
+        conn.execute("INSERT INTO playlists (id, title) VALUES ('p1', 'One')")
+        row = conn.execute("SELECT hidden FROM playlists WHERE id = 'p1'").fetchone()
+
+    assert row["hidden"] == 0
+
+
+def test_hidden_column_is_added_to_an_existing_v1_database(db_path: Path) -> None:
+    with closing(db.connect(db_path)) as conn:
+        conn.executescript(db.MIGRATIONS[0][1])
+        conn.execute("PRAGMA user_version = 1")
+        conn.execute("INSERT INTO playlists (id, title) VALUES ('p1', 'Existing')")
+        conn.commit()
+
+    db.init_db(db_path)
+
+    with closing(db.connect(db_path)) as conn:
+        assert db.schema_version(conn) == db.SCHEMA_VERSION
+        row = conn.execute("SELECT title, hidden FROM playlists WHERE id = 'p1'").fetchone()
+    assert row["title"] == "Existing"
+    assert row["hidden"] == 0
+
+
 def test_foreign_keys_are_enforced(conn: sqlite3.Connection) -> None:
     assert conn.execute("PRAGMA foreign_keys").fetchone()[0] == 1
 

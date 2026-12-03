@@ -15,6 +15,7 @@ EXPECTED_PATHS = {
     "playlists": {
         "/api/playlists",
         "/api/playlists/{playlist_id}",
+        "/api/playlists/{playlist_id}/hidden",
     },
     "memberships": {
         "/api/videos/{video_id}/copy",

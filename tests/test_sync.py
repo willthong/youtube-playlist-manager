@@ -108,6 +108,24 @@ def test_playlist_flipped_to_public_is_removed_locally(
     assert _video(conn, "v1")["status"] == "available"
 
 
+def test_sync_preserves_the_local_hidden_flag(
+    conn: sqlite3.Connection, fake: FakeYouTubeAPI
+) -> None:
+    fake.add_playlist("p1", "Mine")
+    fake.add_video("v1")
+    fake.add_to_playlist("p1", "v1")
+    sync_all(fake, conn=conn)
+    conn.execute("UPDATE playlists SET hidden = 1 WHERE id = 'p1'")
+    conn.commit()
+
+    fake.playlists["p1"]["snippet"]["title"] = "Renamed on YouTube"
+    sync_all(fake, conn=conn)
+
+    row = conn.execute("SELECT title, hidden FROM playlists WHERE id = 'p1'").fetchone()
+    assert row["title"] == "Renamed on YouTube"
+    assert row["hidden"] == 1
+
+
 def test_video_added_directly_on_youtube_is_imported(
     conn: sqlite3.Connection, fake: FakeYouTubeAPI
 ) -> None:

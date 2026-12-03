@@ -36,6 +36,7 @@ class PlaylistSchema(Schema):
     id = fields.String(required=True)
     title = fields.String(allow_none=True)
     published_at = fields.String(allow_none=True)
+    hidden = fields.Boolean(required=True)
 
 
 class PlaylistListSchema(PlaylistSchema):

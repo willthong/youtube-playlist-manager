@@ -319,6 +319,62 @@ function initSearchForm() {
   });
 }
 
+function initPlaylistVisibility() {
+  const section = document.getElementById("hidden-playlists");
+  const visibleList = document.getElementById("visible-playlist-list");
+  const hiddenList = document.getElementById("hidden-playlist-list");
+  const count = document.getElementById("hidden-playlist-count");
+  const empty = document.getElementById("playlist-nav-empty");
+  if (!section || !visibleList || !hiddenList) return;
+
+  const itemsIn = (list) => [...list.querySelectorAll("[data-playlist-item]")];
+
+  function updateState() {
+    const hiddenCount = itemsIn(hiddenList).length;
+    section.hidden = hiddenCount === 0;
+    if (count) count.textContent = String(hiddenCount);
+    if (!empty) return;
+    const visibleCount = itemsIn(visibleList).length;
+    empty.hidden = visibleCount > 0;
+    if (visibleCount === 0) {
+      empty.textContent = hiddenCount > 0 ? "No visible playlists." : "No playlists yet.";
+    }
+  }
+
+  document.addEventListener("click", async (event) => {
+    const button = event.target.closest?.("[data-playlist-visibility-toggle]");
+    if (!button) return;
+    const item = button.closest("[data-playlist-item]");
+    if (!item) return;
+
+    event.preventDefault();
+    const hidden = item.dataset.hidden !== "true";
+    const title = item.dataset.playlistTitle || "playlist";
+    const label = `${hidden ? "Unhide" : "Hide"} playlist ${title}`;
+    button.disabled = true;
+    try {
+      await apiFetch(`/api/playlists/${encodeURIComponent(item.dataset.playlistId)}/hidden`, {
+        method: "PUT",
+        body: JSON.stringify({ hidden }),
+      });
+      (hidden ? hiddenList : visibleList).append(item);
+      item.dataset.hidden = String(hidden);
+      button.dataset.hidden = String(hidden);
+      button.setAttribute("aria-label", label);
+      button.title = label;
+      if (hidden) section.open = true;
+      updateState();
+      showSnackbar(hidden ? `Hid “${title}”.` : `Unhid “${title}”.`);
+    } catch (error) {
+      showError(error);
+    } finally {
+      button.disabled = false;
+    }
+  });
+
+  updateState();
+}
+
 export const App = {
   apiFetch,
   clearAppError,
@@ -337,3 +393,4 @@ initAppErrorBanner();
 initNewPlaylistDialog();
 initSyncButton();
 initSearchForm();
+initPlaylistVisibility();

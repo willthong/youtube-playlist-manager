@@ -97,6 +97,7 @@ def test_create_list_delete_round_trip(
             "id": playlist_id,
             "title": "Roadtrip",
             "published_at": body["published_at"],
+            "hidden": False,
             "video_count": 0,
         }
     ]
@@ -113,6 +114,21 @@ def test_create_list_delete_round_trip(
     assert fake.deleted_playlist_ids == [playlist_id]
     assert client.get("/api/playlists").get_json() == []
     assert _playlist_ids(db_path) == []
+
+
+def test_list_reports_hidden_state_for_each_playlist(
+    client: FlaskClient,
+) -> None:
+    visible_id = client.post("/api/playlists", json={"title": "Visible"}).get_json()["id"]
+    hidden_id = client.post("/api/playlists", json={"title": "Hidden"}).get_json()["id"]
+
+    client.put(f"/api/playlists/{hidden_id}/hidden", json={"hidden": True})
+
+    listed = client.get("/api/playlists").get_json()
+    assert {playlist["id"]: playlist["hidden"] for playlist in listed} == {
+        visible_id: False,
+        hidden_id: True,
+    }
 
 
 def test_new_playlists_are_created_private(

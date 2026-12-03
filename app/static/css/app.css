@@ -135,16 +135,115 @@ a {
   list-style: none;
 }
 
+.playlist-item {
+  position: relative;
+}
+
 .playlist-link {
   display: flex;
   gap: 0.5rem;
   align-items: baseline;
   justify-content: space-between;
-  padding: 0.55rem 0.65rem;
+  padding: 0.55rem 2.25rem 0.55rem 0.65rem;
   overflow: hidden;
   font-size: 0.92rem;
   text-decoration: none;
   border-radius: 0.55rem;
+}
+
+.playlist-visibility-toggle {
+  position: absolute;
+  top: 50%;
+  right: 0.3rem;
+  display: grid;
+  place-items: center;
+  width: 1.7rem;
+  height: 1.7rem;
+  padding: 0;
+  color: var(--md-sys-color-secondary);
+  cursor: pointer;
+  background: var(--md-sys-color-surface);
+  border: 1px solid var(--md-sys-color-outline-variant);
+  border-radius: 50%;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.15);
+  opacity: 0;
+  transform: translateY(-50%);
+  transition:
+    opacity 120ms ease,
+    background 120ms ease;
+  pointer-events: none;
+}
+
+.playlist-item:hover .playlist-visibility-toggle,
+.playlist-item:focus-within .playlist-visibility-toggle,
+.playlist-visibility-toggle:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.playlist-visibility-toggle:hover {
+  color: var(--md-sys-color-primary);
+  background: var(--md-sys-color-surface-container-high);
+}
+
+.playlist-visibility-toggle:focus-visible {
+  outline: 2px solid var(--md-sys-color-primary);
+  outline-offset: 1px;
+}
+
+.playlist-visibility-toggle:disabled {
+  cursor: progress;
+  opacity: 0.55;
+}
+
+.visibility-icon {
+  display: block;
+}
+
+.visibility-icon-show {
+  display: none;
+}
+
+.playlist-visibility-toggle[data-hidden="true"] .visibility-icon-hide {
+  display: none;
+}
+
+.playlist-visibility-toggle[data-hidden="true"] .visibility-icon-show {
+  display: block;
+}
+
+.playlist-item[data-hidden="true"] .playlist-link {
+  color: var(--md-sys-color-secondary);
+}
+
+.hidden-playlists {
+  padding-top: 0.35rem;
+  margin-top: 0.35rem;
+  border-top: 1px solid var(--md-sys-color-outline-variant);
+}
+
+.hidden-playlists summary {
+  padding: 0.4rem 0.65rem;
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--md-sys-color-secondary);
+  cursor: pointer;
+  border-radius: 0.45rem;
+}
+
+.hidden-playlists summary:hover {
+  background: var(--md-sys-color-surface-container-high);
+}
+
+.hidden-playlists[open] summary {
+  margin-bottom: 0.2rem;
+}
+
+@media (hover: none) {
+  .playlist-visibility-toggle {
+    opacity: 1;
+    pointer-events: auto;
+  }
 }
 
 .playlist-link:hover {

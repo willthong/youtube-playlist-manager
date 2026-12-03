@@ -30,23 +30,23 @@ def list_playlists(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     """Return every local playlist with its membership count, newest first."""
     rows = conn.execute(
         """
-        SELECT p.id, p.title, p.published_at, COUNT(pv.video_id) AS video_count
+        SELECT p.id, p.title, p.published_at, p.hidden, COUNT(pv.video_id) AS video_count
         FROM playlists AS p
         LEFT JOIN playlist_videos AS pv ON pv.playlist_id = p.id
         GROUP BY p.id
         ORDER BY coalesce(p.published_at, '') DESC, p.id
         """
     )
-    return [dict(row) for row in rows]
+    return [{**dict(row), "hidden": bool(row["hidden"])} for row in rows]
 
 
 def get_playlist(conn: sqlite3.Connection, playlist_id: str) -> dict[str, Any] | None:
     """Return one local playlist, or ``None`` when it is not tracked."""
     row = conn.execute(
-        "SELECT id, title, published_at FROM playlists WHERE id = ?",
+        "SELECT id, title, published_at, hidden FROM playlists WHERE id = ?",
         (playlist_id,),
     ).fetchone()
-    return dict(row) if row is not None else None
+    return {**dict(row), "hidden": bool(row["hidden"])} if row is not None else None
 
 
 def list_playlist_videos(
@@ -168,7 +168,32 @@ def insert_playlist(conn: sqlite3.Connection, resource: dict[str, Any]) -> dict[
         """,
         row,
     )
-    return {field: row[field] for field in ("id", "title", "published_at")}
+    stored = conn.execute(
+        "SELECT id, title, published_at, hidden FROM playlists WHERE id = ?",
+        (row["id"],),
+    ).fetchone()
+    if stored is None:  # pragma: no cover - the write above just created it
+        raise RuntimeError(f"playlist {row['id']} disappeared after upsert")
+    return {**dict(stored), "hidden": bool(stored["hidden"])}
+
+
+def set_playlist_hidden(
+    conn: sqlite3.Connection,
+    playlist_id: str,
+    hidden: bool,
+) -> dict[str, Any] | None:
+    """Set a playlist's local visibility; return it, or ``None`` if unknown.
+
+    Hiding is a UI preference stored only in this database. It is deliberately
+    not sent to YouTube, and sync preserves it while refreshing metadata.
+    """
+    updated = conn.execute(
+        "UPDATE playlists SET hidden = ? WHERE id = ?",
+        (1 if hidden else 0, playlist_id),
+    ).rowcount
+    if not updated:
+        return None
+    return get_playlist(conn, playlist_id)
 
 
 def delete_playlist(conn: sqlite3.Connection, playlist_id: str) -> dict[str, Any] | None:

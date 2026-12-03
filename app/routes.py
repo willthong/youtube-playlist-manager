@@ -29,7 +29,12 @@ def index() -> str:
     """Show the first playlist, or the onboarding empty state."""
     conn = get_db()
     playlists = playlist_repository.list_playlists(conn)
-    playlist = playlists[0] if playlists else None
+    # Hidden playlists stay reachable directly; the landing page prefers one
+    # from the visible list, falling back to a hidden one when that is all there is.
+    playlist = next(
+        (candidate for candidate in playlists if not candidate["hidden"]),
+        playlists[0] if playlists else None,
+    )
     videos = (
         playlist_repository.list_playlist_videos(conn, playlist["id"])
         if playlist is not None
@@ -131,10 +136,13 @@ def _render(
 ) -> str:
     """Render a page with the sidebar context every view needs."""
     conn = get_db()
+    playlist_items = (
+        playlists if playlists is not None else playlist_repository.list_playlists(conn)
+    )
     context: dict[str, Any] = {
-        "playlists": (
-            playlists if playlists is not None else playlist_repository.list_playlists(conn)
-        ),
+        "playlists": playlist_items,
+        "visible_playlists": [item for item in playlist_items if not item["hidden"]],
+        "hidden_playlists": [item for item in playlist_items if item["hidden"]],
         "last_sync_at": sync.get_last_sync_at(conn),
         "last_sync_skips": sync.get_last_sync_skips(conn),
         "active_playlist_id": active_playlist_id,
