@@ -655,7 +655,10 @@ a {
   max-width: 18rem;
   color: var(--md-sys-color-secondary);
   overflow-wrap: anywhere;
-  white-space: pre-wrap;
+  /* The note lives in a textarea, which preserves its own line breaks. Do not
+     inherit pre-wrap here: it would render the template's newlines and
+     indentation as blank lines around every note field. */
+  white-space: normal;
 }
 
 .note-input {
