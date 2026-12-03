@@ -583,7 +583,7 @@ a {
 
 .playlist-table th,
 .playlist-table td {
-  padding: 0.65rem 0.75rem;
+  padding: 0.4rem 0.75rem;
   text-align: left;
   vertical-align: top;
   border-bottom: 1px solid var(--md-sys-color-outline-variant);
@@ -661,15 +661,16 @@ a {
 .note-input {
   display: block;
   width: 100%;
-  min-height: 2.6rem;
-  padding: 0.35rem 0.45rem;
+  min-height: 1.9rem;
+  padding: 0.2rem 0.4rem;
   font: inherit;
   font-size: 0.86rem;
+  line-height: 1.35;
   color: var(--md-sys-color-on-surface);
   resize: vertical;
   background: var(--md-sys-color-surface);
   border: 1px solid var(--md-sys-color-outline-variant);
-  border-radius: 0.45rem;
+  border-radius: 0.4rem;
 }
 
 .note-input:hover {
@@ -688,10 +689,14 @@ a {
 
 .note-status {
   display: block;
-  min-height: 1rem;
-  margin-top: 0.15rem;
+  margin-top: 0.1rem;
   font-size: 0.72rem;
+  line-height: 1.25;
   color: var(--md-sys-color-secondary);
+}
+
+.note-status:empty {
+  display: none;
 }
 
 .note-status[data-state="saved"] {
