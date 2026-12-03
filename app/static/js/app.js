@@ -366,6 +366,7 @@ function initPlaylistVisibility() {
       button.title = label;
       if (hidden) section.open = true;
       updateState();
+      scheduleTitleTruncationRefresh();
       showSnackbar(hidden ? `Hid “${title}”.` : `Unhid “${title}”.`);
     } catch (error) {
       showError(error);
@@ -375,6 +376,40 @@ function initPlaylistVisibility() {
   });
 
   updateState();
+}
+
+const TRUNCATED_TITLE_CLASS = "is-truncated";
+
+let titleMeasureFrame = 0;
+
+/**
+ * Flag each playlist title whose text overflows its column.
+ *
+ * The flagged wrapper lets CSS fade only the overflowing text and paint the
+ * ellipsis outside the masked inner span. The DOM text is never changed.
+ */
+export function refreshPlaylistTitleTruncation() {
+  document.querySelectorAll(".playlist-title").forEach((title) => {
+    const text = title.querySelector(".playlist-title-text");
+    if (!text) return;
+    title.classList.toggle(TRUNCATED_TITLE_CLASS, text.scrollWidth > text.clientWidth);
+  });
+}
+
+function scheduleTitleTruncationRefresh() {
+  if (titleMeasureFrame) return;
+  titleMeasureFrame = window.requestAnimationFrame(() => {
+    titleMeasureFrame = 0;
+    refreshPlaylistTitleTruncation();
+  });
+}
+
+function initPlaylistTitleTruncation() {
+  refreshPlaylistTitleTruncation();
+  window.addEventListener("resize", scheduleTitleTruncationRefresh);
+  document
+    .getElementById("hidden-playlists")
+    ?.addEventListener("toggle", scheduleTitleTruncationRefresh);
 }
 
 export const App = {
@@ -396,3 +431,4 @@ initNewPlaylistDialog();
 initSyncButton();
 initSearchForm();
 initPlaylistVisibility();
+initPlaylistTitleTruncation();
