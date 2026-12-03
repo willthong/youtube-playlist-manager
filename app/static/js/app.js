@@ -5,6 +5,8 @@ import "@material/web/button/text-button.js";
 import "@material/web/textfield/outlined-text-field.js";
 import "@material/web/progress/circular-progress.js";
 
+import "./theme.js";
+
 const SNACKBAR_TIMEOUT_MS = 5000;
 const APP_ERROR_BANNER_ID = "app-error-banner";
 
