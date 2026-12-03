@@ -23,7 +23,7 @@
   --radius: 0.75rem;
   --shadow: 0 1px 2px rgb(0 0 0 / 0.08), 0 8px 24px rgb(0 0 0 / 0.06);
 
-  font-family:
+  --app-font-family:
     system-ui,
     -apple-system,
     "Segoe UI",
@@ -32,6 +32,10 @@
     Cantarell,
     "Noto Sans",
     sans-serif;
+  --md-ref-typeface-plain: var(--app-font-family);
+  --md-ref-typeface-brand: var(--app-font-family);
+
+  font-family: var(--app-font-family);
   font-size: 16px;
   line-height: 1.5;
   color: var(--md-sys-color-on-surface);
@@ -40,6 +44,13 @@
 
 * {
   box-sizing: border-box;
+}
+
+button,
+input,
+select,
+textarea {
+  font-family: inherit;
 }
 
 html,
