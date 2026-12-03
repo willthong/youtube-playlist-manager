@@ -717,6 +717,109 @@ def test_note_cells_do_not_render_template_whitespace(client: FlaskClient) -> No
     assert "white-space: pre-wrap" not in rule
 
 
+def _css_rules(css: str) -> list[tuple[str, str]]:
+    """Split the top-level selector rules into (selector list, declaration block).
+
+    Rules nested inside at-rule blocks such as ``@media`` are skipped, so a
+    conditional override cannot masquerade as an unconditional declaration.
+    """
+    css = re.sub(r"/\*.*?\*/", "", css, flags=re.DOTALL)
+    rules: list[tuple[str, str]] = []
+    depth = 0
+    start = 0
+    selector = ""
+    body_start = 0
+    for index, char in enumerate(css):
+        if char == "{":
+            if depth == 0:
+                selector = css[start:index].strip()
+                body_start = index + 1
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            if depth == 0:
+                if selector and not selector.startswith("@"):
+                    rules.append((selector, css[body_start:index]))
+                start = index + 1
+    return rules
+
+
+def _css_declaration(rules: list[tuple[str, str]], selector: str, name: str) -> str:
+    for selectors, body in rules:
+        if selector not in [part.strip() for part in selectors.split(",")]:
+            continue
+        match = re.search(rf"(?:^|;)\s*{re.escape(name)}\s*:\s*(?P<value>[^;]+);", body)
+        if match:
+            return match["value"].strip()
+    return ""
+
+
+def _resolve_var(rules: list[tuple[str, str]], value: str, depth: int = 0) -> str:
+    """Substitute var(--token) references from :root so either form reads the same."""
+    reference = re.search(r"var\(\s*(--[\w-]+)\s*\)", value)
+    if not reference or depth >= 4:
+        return value
+    resolved = _css_declaration(rules, ":root", reference.group(1))
+    return _resolve_var(rules, value.replace(reference.group(0), resolved), depth=depth + 1)
+
+
+def _app_font_stack(rules: list[tuple[str, str]]) -> str:
+    for selector in ("body", ":root"):
+        value = _css_declaration(rules, selector, "font-family")
+        if value:
+            return " ".join(_resolve_var(rules, value).split())
+    return ""
+
+
+def test_material_components_and_native_controls_use_the_system_font(
+    client: FlaskClient,
+) -> None:
+    """Static CSS check: there is no browser or font metrics harness here.
+
+    Material Web components set their font through --md-ref-typeface-plain and
+    --md-ref-typeface-brand, which default to Roboto. Roboto is not shipped, so
+    without a sans-serif fallback the shadow DOM renders serif.
+    """
+    css = client.get("/static/css/app.css").get_data(as_text=True)
+    rules = _css_rules(css)
+
+    app_stack = _app_font_stack(rules)
+    assert "system-ui" in app_stack, f"body font is not the system UI stack: {app_stack!r}"
+
+    for token in ("--md-ref-typeface-plain", "--md-ref-typeface-brand"):
+        stack = " ".join(_resolve_var(rules, _css_declaration(rules, ":root", token)).split())
+        assert stack, f"{token} is not defined on :root"
+        assert "sans-serif" in stack, f"{token} would fall back to serif: {stack!r}"
+        assert stack == app_stack, f"{token} does not match the body stack: {stack!r}"
+
+    inherit_selectors = [
+        selector
+        for selectors, body in rules
+        for selector in (part.strip() for part in selectors.split(","))
+        if _css_declaration([(selector, body)], selector, "font-family").lower() == "inherit"
+    ]
+    for control in ("button", "input", "select", "textarea"):
+        assert any(
+            re.search(rf"(?:^|[\s,>(]){control}(?![\w-])", selectors)
+            for selectors in inherit_selectors
+        ), f"no font-family: inherit rule covers {control!r}"
+
+    # The app must stay offline-friendly: no webfont imports or CDN stylesheets.
+    lowered_css = css.lower()
+    for marker in ("@import", "@font-face", "fonts.googleapis"):
+        assert marker not in lowered_css, f"app.css references a network font: {marker}"
+
+    html = client.get("/").get_data(as_text=True)
+    assert "fonts.googleapis" not in html.lower()
+    external_stylesheets = [
+        tag
+        for tag in re.findall(r"<link\b[^>]*>", html, re.IGNORECASE | re.DOTALL)
+        if "stylesheet" in tag.lower()
+        and re.search(r"href\s*=\s*[\"']https?://", tag, re.IGNORECASE)
+    ]
+    assert not external_stylesheets, f"external font stylesheet link: {external_stylesheets}"
+
+
 def test_search_view_server_renders_matches_count_and_rows(
     app: Flask,
     client: FlaskClient,
