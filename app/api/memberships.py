@@ -26,7 +26,7 @@ from app.api.errors import (
     youtube_call,
 )
 from app.db import get_db
-from app.youtube_api import PlaylistItemNotFoundError, PlaylistNotFoundError, YouTubeAPI
+from app.youtube_api import PlaylistItemNotFoundError, YouTubeAPI
 
 bp = Blueprint("memberships", __name__)
 
@@ -317,5 +317,3 @@ def _push(call: Callable[[], Any]) -> Any:
         return youtube_call(call)
     except PlaylistItemNotFoundError as exc:
         raise not_found(str(exc)) from exc
-    except PlaylistNotFoundError as exc:
-        raise not_found(f"Playlist {exc} is no longer available on YouTube") from exc

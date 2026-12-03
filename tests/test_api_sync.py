@@ -13,7 +13,6 @@ from flask.testing import FlaskClient
 from googleapiclient.errors import HttpError
 
 from app import auth, create_app, db, sync
-from app.youtube_api import PlaylistNotFoundError
 from tests.fake_youtube import FakeYouTubeAPI
 
 TABLES = ("playlists", "videos", "playlist_videos", "notes")
@@ -204,27 +203,6 @@ def test_sync_quota_failure_returns_structured_502_and_rolls_back(
     assert body["details"]["quota"] is True
     assert _snapshot(db_path) == dict.fromkeys(TABLES, 0)
     assert _last_sync_at(db_path) is None
-
-
-def test_unreadable_system_playlist_does_not_fail_sync(
-    client: FlaskClient,
-    fake: FakeYouTubeAPI,
-    db_path: Path,
-) -> None:
-    fake.add_playlist("WL", "Watch later")
-    fake.add_playlist("p1", "One")
-    fake.add_video("v1")
-    fake.add_to_playlist("p1", "v1")
-    fake.item_errors["WL"] = PlaylistNotFoundError("WL")
-
-    response = client.post("/api/sync")
-
-    assert response.status_code == 200
-    body = response.get_json()
-    assert body["playlists_added"] == 1
-    assert body["memberships_added"] == 1
-    assert body["last_sync_at"] == _last_sync_at(db_path)
-    assert _memberships(db_path) == [("p1", "v1", 0)]
 
 
 def test_failed_mutation_stays_local_then_next_sync_reconciles_to_remote(

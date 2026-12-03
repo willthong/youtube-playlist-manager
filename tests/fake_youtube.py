@@ -41,9 +41,6 @@ class FakeYouTubeAPI:
         self.update_item_error: Exception | None = None
         #: Set to an exception to make ``videos.list`` fail mid-sync.
         self.videos_error: Exception | None = None
-        #: Per-playlist exceptions raised by ``list_playlist_items``, e.g. a
-        #: ``PlaylistNotFoundError`` for a system playlist YouTube will not serve.
-        self.item_errors: dict[str, Exception] = {}
         self._playlist_counter = 0
 
     # -- scripting "what happened on YouTube" ------------------------------
@@ -188,9 +185,6 @@ class FakeYouTubeAPI:
     def list_playlist_items(self, playlist_id: str) -> list[dict[str, Any]]:
         """Return a playlist's items in order, positions starting at zero."""
         self.item_requests.append(playlist_id)
-        error = self.item_errors.get(playlist_id)
-        if error is not None:
-            raise error
         return [
             self._playlist_item_resource(playlist_id, video_id, index)
             for index, video_id in enumerate(self.items.get(playlist_id, []))

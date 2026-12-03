@@ -18,10 +18,6 @@ Reconcile rules
   its row as ``available`` with no memberships.
 * A playlist that disappeared from YouTube is deleted locally; its memberships
   go with it while orphaned videos and their notes survive.
-* A playlist YouTube lists but refuses to serve (404 ``playlistNotFound``, as
-  system playlists like Watch later do) is treated as absent: it is not
-  imported, and a local copy is removed. One unreadable playlist never fails
-  the whole sync; other upstream errors still abort and roll back.
 * Memberships are mirrored exactly, including ``position``.
 * Nothing but playlists and memberships is ever hard-deleted.
 
@@ -39,16 +35,13 @@ recorded ``last_sync_at`` timestamp.
 
 from __future__ import annotations
 
-import logging
 import re
 import sqlite3
 from datetime import UTC, datetime
 from typing import Any
 
 from app.db import get_db
-from app.youtube_api import PlaylistNotFoundError, YouTubeAPI, build_client
-
-logger = logging.getLogger(__name__)
+from app.youtube_api import YouTubeAPI, build_client
 
 #: ``app_state`` key holding the UTC ISO-8601 timestamp of the last successful sync.
 LAST_SYNC_KEY = "last_sync_at"
@@ -103,12 +96,18 @@ def sync_all(
     summary: dict[str, Any] = dict.fromkeys(SUMMARY_COUNTERS, 0)
 
     try:
-        readable, remote_items = _readable_playlists(api)
-        remote_playlist_ids = set(remote_items)
+        remote_playlists = _private_playlists(api.list_my_playlists())
+        remote_playlist_ids = {
+            playlist["id"] for playlist in remote_playlists if playlist.get("id")
+        }
 
-        _upsert_playlists(connection, readable, summary)
+        _upsert_playlists(connection, remote_playlists, summary)
         _delete_missing_playlists(connection, remote_playlist_ids, summary)
 
+        remote_items = {
+            playlist_id: _fetch_items(api, playlist_id)
+            for playlist_id in sorted(remote_playlist_ids)
+        }
         local_memberships = _local_memberships(connection)
         local_videos = _local_videos(connection)
 
@@ -177,32 +176,6 @@ def _private_playlists(playlists: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if privacy is None or privacy == PRIVATE:
             kept.append(playlist)
     return kept
-
-
-def _readable_playlists(
-    api: YouTubeAPI,
-) -> tuple[list[dict[str, Any]], dict[str, list[dict[str, Any]]]]:
-    """Read private playlists and their items, skipping ones YouTube will not serve.
-
-    Returns the playlists that were read successfully together with their items.
-    A 404 means the playlist is a system playlist (Watch later, Liked videos)
-    or was deleted after being listed; either way it is not a playlist this app
-    can manage, so it is left out instead of failing the whole reconcile.
-    """
-    readable: list[dict[str, Any]] = []
-    items_by_playlist: dict[str, list[dict[str, Any]]] = {}
-    for playlist in _private_playlists(api.list_my_playlists()):
-        playlist_id = playlist.get("id")
-        if not playlist_id:
-            continue
-        try:
-            items = _fetch_items(api, playlist_id)
-        except PlaylistNotFoundError:
-            logger.info("Skipping unreadable YouTube playlist %s", playlist_id)
-            continue
-        readable.append(playlist)
-        items_by_playlist[playlist_id] = items
-    return readable, items_by_playlist
 
 
 def _fetch_items(api: YouTubeAPI, playlist_id: str) -> list[dict[str, Any]]:
