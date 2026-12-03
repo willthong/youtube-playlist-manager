@@ -27,6 +27,7 @@ SIDEBAR_MARKERS = (
     'id="app-error-banner"',
 )
 PLAYLIST_LINK_RE = re.compile(r'<a\b[^>]*href="/playlists/(?P<id>[^"]+)"[^>]*>', re.DOTALL)
+PLAYLIST_ITEM_RE = re.compile(r"<li\b[^>]*>", re.DOTALL)
 ROW_RE = re.compile(r'<tr\b[^>]*data-video-id="(?P<id>[^"]+)"[^>]*>', re.DOTALL)
 
 
@@ -1615,3 +1616,165 @@ def test_theme_text_and_switch_contrast(client: FlaskClient) -> None:
             assert ratio >= 3.0, (
                 f"{theme}: {selector} contrast is {ratio:.2f}:1 against the sidebar, below 3:1"
             )
+
+
+def _playlist_anchor(html: str, playlist_id: str) -> str:
+    """Return the opening <a> tag of one sidebar playlist link."""
+    for match in PLAYLIST_LINK_RE.finditer(html):
+        if match["id"] == playlist_id:
+            return match.group(0)
+    raise AssertionError(f"no sidebar playlist link for {playlist_id}")
+
+
+def _playlist_nav_item(html: str, playlist_id: str) -> str:
+    """Return the <li> fragment of one sidebar playlist entry."""
+    marker = f'data-playlist-id="{playlist_id}"'
+    for match in PLAYLIST_ITEM_RE.finditer(html):
+        if marker not in match.group(0):
+            continue
+        return html[match.start() : html.index("</li>", match.start())]
+    raise AssertionError(f"no sidebar <li> for {playlist_id}")
+
+
+def test_long_playlist_names_truncate_and_fade_without_sidebar_scroll(
+    app: Flask,
+    client: FlaskClient,
+) -> None:
+    """Ticket #19: a ~300 character name must not widen or scroll the sidebar."""
+    long_visible = "Ambient synth soundscapes for deep focus " + "and then some more " * 15
+    long_hidden = "Another very long hidden playlist name " + "that keeps going " * 16
+    _seed_playlists(app, [("p1", long_visible), ("p2", long_hidden), ("p3", "Short")])
+    _set_playlist_hidden(app, "p2")
+
+    html = client.get("/").get_data(as_text=True)
+
+    visible = _section(html, 'id="visible-playlist-list"')
+    hidden = _section(html, 'id="hidden-playlist-list"')
+    assert 'href="/playlists/p1"' in visible
+    assert 'href="/playlists/p2"' in hidden
+
+    # The full name survives truncation: native tooltip, untouched DOM text,
+    # and no aria-label override on the link (the text is the accessible name).
+    for playlist_id, name in (("p1", long_visible), ("p2", long_hidden)):
+        anchor = _playlist_anchor(html, playlist_id)
+        assert f'title="{name}"' in anchor, (
+            f"{playlist_id}: the link does not expose the full name as a title tooltip: {anchor}"
+        )
+        assert not re.search(r'aria-label="[^"]*"', anchor), (
+            f"{playlist_id}: an aria-label would override the full DOM text as the "
+            f"accessible name: {anchor}"
+        )
+
+        # The title truncates on its own; the count and the toggle stay outside it.
+        item = _playlist_nav_item(html, playlist_id)
+        title = re.search(
+            r'<span class="playlist-title"><span class="playlist-title-text">'
+            r"(?P<text>.*?)</span></span>",
+            item,
+            re.DOTALL,
+        )
+        assert title is not None, f"{playlist_id}: the title has no inner text span: {item}"
+        assert title["text"] == name, (
+            f"{playlist_id}: truncation must not replace the DOM text, got {title['text']!r}"
+        )
+        count = re.search(r'<span class="playlist-count">(?P<count>\d+)</span>', item)
+        assert count is not None, f"{playlist_id}: the video count is not a separate span"
+        assert title.end() < count.start(), f"{playlist_id}: the count sits inside the title"
+        link_end = item.index("</a>")
+        assert count.end() < link_end, f"{playlist_id}: the count is not the link's sibling"
+        assert link_end < item.index('class="playlist-visibility-toggle"'), (
+            f"{playlist_id}: the hide/unhide button is inside the truncated link"
+        )
+
+    css = client.get("/static/css/app.css").get_data(as_text=True)
+    rules = _css_rules(css)
+
+    # No horizontal scrolling, ever: clip is required, hidden is not enough.
+    assert _css_declaration(rules, ".sidebar", "overflow-x") == "clip", (
+        "the sidebar must set overflow-x: clip so a long name cannot scroll it sideways"
+    )
+    assert _css_declaration(rules, ".sidebar", "overflow-y") in {"auto", "scroll"}, (
+        "the sidebar must keep scrolling vertically"
+    )
+
+    # The wrapper is a shrinkable flex child; the inner span does the clipping.
+    assert _css_declaration(rules, ".playlist-title", "min-width") == "0", (
+        "the title wrapper must shrink with min-width: 0"
+    )
+    assert _css_declaration(rules, ".playlist-title-text", "text-overflow") == "ellipsis"
+    assert _css_declaration(rules, ".playlist-title-text", "white-space") == "nowrap"
+    assert _css_declaration(rules, ".playlist-title-text", "overflow") in {"hidden", "clip"}
+    assert _css_declaration(rules, ".playlist-title-text", "display") == "block"
+    assert _css_declaration(rules, ".playlist-count", "flex") == "none", (
+        "the video count must not shrink away"
+    )
+
+    # The fade is conditional: short titles keep no mask and no extra ellipsis.
+    for selector in (".playlist-title", ".playlist-title-text", ".playlist-title::after"):
+        for name in ("mask-image", "-webkit-mask-image", "background-image"):
+            value = _css_declaration(rules, selector, name)
+            assert "linear-gradient" not in value, (
+                f"{selector} fades unconditionally, so short titles would wash out: {value!r}"
+            )
+    for name in ("mask-image", "-webkit-mask-image"):
+        fade = _css_declaration(rules, ".playlist-title.is-truncated .playlist-title-text", name)
+        assert "linear-gradient" in fade and "transparent" in fade, (
+            f"the truncated title needs a right-edge fade via {name}, got {fade!r}"
+        )
+
+    # The ellipsis is painted by the wrapper, outside the masked inner span.
+    base_content = _css_declaration(rules, ".playlist-title::after", "content")
+    assert "…" not in base_content, (
+        f"every title would show an ellipsis, not just truncated ones: {base_content!r}"
+    )
+    assert _css_declaration(rules, ".playlist-title::after", "display") == "none"
+    ellipsis = _css_declaration(rules, ".playlist-title.is-truncated::after", "content")
+    assert "…" in ellipsis, (
+        f"truncated titles need a wrapper ::after ellipsis outside the mask, got {ellipsis!r}"
+    )
+    assert _css_declaration(rules, ".playlist-title.is-truncated::after", "display") == "block"
+
+    # The fade must not reach the count or the hide/unhide button.
+    for selector in (".playlist-count", ".playlist-visibility-toggle"):
+        for name in ("mask-image", "-webkit-mask-image", "background-image"):
+            value = _css_declaration(rules, selector, name)
+            assert "linear-gradient" not in value, (
+                f"{selector} carries the title fade and would wash out the row controls: {value!r}"
+            )
+
+    # Unbroken skip reasons and the remaining sidebar children cannot widen it.
+    assert _css_declaration(rules, ".sync-skip-reason", "overflow-wrap") == "anywhere"
+    for selector in (".brand", ".global-search", ".hidden-playlists summary"):
+        assert _css_declaration(rules, selector, "min-width") == "0", (
+            f"{selector} can still force the sidebar wider than its column"
+        )
+
+
+def test_app_js_measures_title_overflow_and_refreshes_the_fade(
+    client: FlaskClient,
+) -> None:
+    """Static check: there is no browser harness, so assert the measurement hooks."""
+    source = client.get("/static/js/app.js").get_data(as_text=True)
+
+    assert ".playlist-title-text" in source, "app.js does not measure the inner text span"
+    assert re.search(
+        r"title\.classList\.toggle\(\s*TRUNCATED_TITLE_CLASS\s*,\s*"
+        r"text\.scrollWidth\s*>\s*text\.clientWidth\s*\)",
+        source,
+    ), "app.js must compare the inner span's scrollWidth with its clientWidth"
+    assert 'const TRUNCATED_TITLE_CLASS = "is-truncated";' in source
+    assert 'window.addEventListener("resize", scheduleTitleTruncationRefresh);' in source
+    assert "requestAnimationFrame" in source
+    assert "initPlaylistTitleTruncation();" in source, "the initial measurement is not wired"
+
+    # Measuring must never replace or truncate the DOM text itself.
+    refresh = source[source.index("export function refreshPlaylistTitleTruncation") :]
+    refresh = refresh[: refresh.index("\n}\n")]
+    assert "textContent" not in refresh
+    assert "innerHTML" not in refresh
+
+    # Hide/unhide moves the item between lists, so it must remeasure as well.
+    visibility = source[source.index("function initPlaylistVisibility") :]
+    visibility = visibility[: visibility.index("const TRUNCATED_TITLE_CLASS")]
+    assert "(hidden ? hiddenList : visibleList).append(item)" in visibility
+    assert "scheduleTitleTruncationRefresh();" in visibility

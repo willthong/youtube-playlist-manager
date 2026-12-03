@@ -12,9 +12,10 @@
     class="playlist-link{% if active_playlist_id == playlist.id %} is-active{% endif %}"
     data-drop-target="playlist"
     data-playlist-id="{{ playlist.id }}"
+    title="{{ playlist_title }}"
     {% if active_playlist_id == playlist.id %}aria-current="page"{% endif %}
   >
-    <span class="playlist-title">{{ playlist_title }}</span>
+    <span class="playlist-title"><span class="playlist-title-text">{{ playlist_title }}</span></span>
     <span class="playlist-count">{{ playlist.video_count }}</span>
   </a>
   <button

@@ -117,12 +117,14 @@ a {
   gap: 1.25rem;
   height: 100vh;
   padding: 1.25rem 1rem;
+  overflow-x: clip;
   overflow-y: auto;
   background: var(--md-sys-color-surface-container);
   border-right: 1px solid var(--md-sys-color-outline-variant);
 }
 
 .brand {
+  min-width: 0;
   padding: 0.25rem 0.5rem;
   font-size: 1.05rem;
   font-weight: 700;
@@ -133,11 +135,13 @@ a {
 .global-search {
   display: grid;
   gap: 0.5rem;
+  min-width: 0;
   padding: 0 0.25rem;
 }
 
 .global-search md-outlined-text-field {
   width: 100%;
+  min-width: 0;
 }
 
 .search-submit {
@@ -270,6 +274,7 @@ a {
 }
 
 .hidden-playlists summary {
+  min-width: 0;
   padding: 0.4rem 0.65rem;
   font-size: 0.78rem;
   font-weight: 700;
@@ -304,9 +309,36 @@ a {
 }
 
 .playlist-title {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.playlist-title-text {
+  display: block;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.playlist-title::after {
+  position: absolute;
+  top: 0;
+  right: 0;
+  display: none;
+  line-height: inherit;
+  content: "";
+  pointer-events: none;
+}
+
+.playlist-title.is-truncated .playlist-title-text {
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 1.25rem), transparent);
+  mask-image: linear-gradient(to right, #000 calc(100% - 1.25rem), transparent);
+}
+
+.playlist-title.is-truncated::after {
+  display: block;
+  content: "…";
 }
 
 .playlist-count {
@@ -453,6 +485,7 @@ html[data-theme="dark"] .theme-switch-knob {
 }
 
 .sync-skip-reason {
+  overflow-wrap: anywhere;
   font-size: 0.7rem;
   opacity: 0.85;
 }
