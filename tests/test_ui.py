@@ -708,6 +708,15 @@ def test_playlist_rows_render_an_editable_note_field_with_shared_module(
     assert "NOTE_MAX_LENGTH = 1000" in source
 
 
+def test_note_cells_do_not_render_template_whitespace(client: FlaskClient) -> None:
+    css = client.get("/static/css/app.css").get_data(as_text=True)
+    start = css.index(".video-note {")
+    rule = css[start : css.index("}", start)]
+
+    assert "white-space: normal" in rule
+    assert "white-space: pre-wrap" not in rule
+
+
 def test_search_view_server_renders_matches_count_and_rows(
     app: Flask,
     client: FlaskClient,

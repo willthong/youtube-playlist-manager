@@ -26,9 +26,7 @@
             data-status="{{ video.status }}"
           >{{ video.status }}</span>
         </td>
-        <td class="video-note">
-          {% include "_note_input.html" %}
-        </td>
+        <td class="video-note">{% include "_note_input.html" %}</td>
         <td class="video-memberships">
           {% if video.playlist_ids %}
             {% for playlist_id in video.playlist_ids %}<a
