@@ -26,3 +26,7 @@ Then update the import map in `app/templates/base.html` and the versions above.
 Each package's `LICENSE`/`LICENSE.txt` and `package.json` are kept beside its
 files as provenance. Source maps, type declarations, Sass sources and unused
 components are deliberately omitted.
+
+Use each package's browser-native ESM build. In particular, map `tslib` to
+`tslib/tslib.es6.js`; `tslib/tslib.js` is a CommonJS/UMD script with no ESM
+exports, and `tslib/modules/index.js` only works under Node's CJS interop.

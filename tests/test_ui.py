@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 
@@ -174,7 +175,7 @@ def test_material_web_is_vendored_and_loaded_from_static(
         "@material/web/textfield/outlined-text-field.js",
         "@material/web/progress/circular-progress.js",
         "lit/index.js",
-        "tslib/modules/index.js",
+        "tslib/tslib.es6.js",
         "VENDOR.md",
     )
     for relative in required:
@@ -188,6 +189,23 @@ def test_material_web_is_vendored_and_loaded_from_static(
     served = client.get("/static/vendor/@material/web/dialog/dialog.js")
     assert served.status_code == 200
     assert "javascript" in served.content_type
+
+
+def test_import_map_maps_tslib_to_its_browser_esm_build(client: FlaskClient) -> None:
+    """A CommonJS/UMD tslib build breaks module linking, so no element upgrades."""
+    html = client.get("/").get_data(as_text=True)
+    match = re.search(r'<script type="importmap">(?P<map>.*?)</script>', html, re.DOTALL)
+    assert match is not None
+    import_map = json.loads(match.group("map"))
+
+    assert import_map["imports"]["tslib"] == "/static/vendor/tslib/tslib.es6.js"
+    assert "tslib/modules/index.js" not in html
+    assert "/static/vendor/tslib/tslib.js" not in html
+
+    served = client.get(import_map["imports"]["tslib"])
+    assert served.status_code == 200
+    assert "javascript" in served.content_type
+    assert "export function __decorate" in served.get_data(as_text=True)
 
 
 def test_unauthenticated_html_views_redirect_but_healthz_stays_unguarded(
