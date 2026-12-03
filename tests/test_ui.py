@@ -754,13 +754,26 @@ def _css_declaration(rules: list[tuple[str, str]], selector: str, name: str) -> 
     return ""
 
 
-def _resolve_var(rules: list[tuple[str, str]], value: str, depth: int = 0) -> str:
-    """Substitute var(--token) references from :root so either form reads the same."""
-    reference = re.search(r"var\(\s*(--[\w-]+)\s*\)", value)
-    if not reference or depth >= 4:
+def _resolve_var(
+    rules: list[tuple[str, str]],
+    value: str,
+    depth: int = 0,
+    tokens: dict[str, str] | None = None,
+) -> str:
+    """Substitute var() references from :root or an explicit token mapping."""
+    reference = re.search(r"var\(\s*(--[\w-]+)\s*(?:,\s*([^()]*))?\)", value)
+    if not reference or depth >= 8:
         return value
-    resolved = _css_declaration(rules, ":root", reference.group(1))
-    return _resolve_var(rules, value.replace(reference.group(0), resolved), depth=depth + 1)
+    name = reference.group(1)
+    replacement = _css_declaration(rules, ":root", name) if tokens is None else tokens.get(name, "")
+    if not replacement:
+        replacement = reference.group(2) or ""
+    return _resolve_var(
+        rules,
+        value.replace(reference.group(0), replacement),
+        depth=depth + 1,
+        tokens=tokens,
+    )
 
 
 def _app_font_stack(rules: list[tuple[str, str]]) -> str:
@@ -1218,3 +1231,387 @@ def test_app_js_warns_about_skipped_playlists(client: FlaskClient) -> None:
 
     assert "skipped_playlists" in source
     assert "console.warn" in source
+
+
+def _sidebar(html: str) -> str:
+    """Return the markup of the sidebar, or an empty string."""
+    start = html.find('<aside class="sidebar"')
+    if start == -1:
+        return ""
+    end = html.find("</aside>", start)
+    return html[start : end if end != -1 else len(html)]
+
+
+def _theme_switch(html: str) -> re.Match[str] | None:
+    """The native checkbox wrapped in a label inside the sidebar."""
+    return re.search(
+        r"<label\b(?P<label>[^>]*)>(?P<content>.*?)"
+        r"<input\b(?P<input>[^>]*)>"
+        r"(?P<tail>.*?)</label>",
+        _sidebar(html),
+        re.DOTALL,
+    )
+
+
+def _head(html: str) -> str:
+    start = html.lower().find("<head")
+    end = html.lower().find("</head>")
+    assert start != -1 and end != -1, "page has no <head>"
+    return html[start:end]
+
+
+def _theme_declaration(
+    rules: list[tuple[str, str]],
+    theme: str,
+    name: str,
+) -> str:
+    """Read a declaration from any selector targeting ``[data-theme="<theme>"]``."""
+    for selectors, body in rules:
+        parts = [part.strip() for part in selectors.split(",")]
+        if not any(f'[data-theme="{theme}"]' in part for part in parts):
+            continue
+        match = re.search(rf"(?:^|;)\s*{re.escape(name)}\s*:\s*(?P<value>[^;]+);", body)
+        if match and match["value"].strip():
+            return match["value"].strip()
+    return ""
+
+
+def _served_js_sources(client: FlaskClient) -> dict[str, str]:
+    """Fetch every app JS asset through the test client, keyed by static path."""
+    sources: dict[str, str] = {}
+    js_dir = PROJECT_ROOT / "app" / "static" / "js"
+    for path in sorted(js_dir.rglob("*.js")):
+        relative = path.relative_to(PROJECT_ROOT / "app" / "static").as_posix()
+        response = client.get(f"/static/{relative}")
+        assert response.status_code == 200, relative
+        assert "javascript" in response.content_type, relative
+        sources[relative] = response.get_data(as_text=True)
+    return sources
+
+
+def test_dark_mode_switch_head_script_tokens_and_toggle_module(
+    app: Flask,
+    client: FlaskClient,
+) -> None:
+    """Slice A of the theme work: control, no-flash script, tokens and toggle."""
+    _seed_playlists(app, [("p1", "Roadtrip")])
+    pages: dict[str, str] = {}
+    for path in ("/", "/playlists/p1", "/search?q=beet", "/orphaned"):
+        response = client.get(path)
+        assert response.status_code == 200, path
+        pages[path] = response.get_data(as_text=True)
+
+    # A labelled native checkbox at the literal bottom of the sidebar, after the
+    # secondary nav, so the switch is reachable from every view.
+    switch = _theme_switch(pages["/"])
+    assert switch is not None, "no <label> wrapping a native <input> inside the sidebar"
+    input_attrs = switch["input"]
+    assert re.search(r"type\s*=\s*['\"]checkbox['\"]", input_attrs), (
+        f"theme control is not a native checkbox: <input{input_attrs}>"
+    )
+    assert re.search(r"role\s*=\s*['\"]switch['\"]", input_attrs), (
+        "the theme checkbox needs role=switch for assistive technology"
+    )
+    label_text = " ".join(re.sub(r"<[^>]+>", " ", switch["content"] + switch["tail"]).split())
+    assert "Dark mode" in label_text or "Dark mode" in input_attrs, (
+        'the theme switch has no accessible name "Dark mode"'
+    )
+    sidebar = _sidebar(pages["/"])
+    secondary_nav_at = sidebar.find('<nav class="secondary-nav"')
+    secondary_nav_end = sidebar.find("</nav>", secondary_nav_at)
+    new_playlist_at = sidebar.find('id="new-playlist-button"')
+    last_sync_at = sidebar.find('id="last-sync"')
+    assert secondary_nav_at != -1 and secondary_nav_end != -1, (
+        "sidebar is missing the secondary nav"
+    )
+    assert new_playlist_at != -1 and last_sync_at != -1, (
+        "sidebar is missing the New playlist button or sync panel"
+    )
+    assert switch.start() > secondary_nav_end, "theme switch should sit after the secondary nav"
+    assert switch.start() > new_playlist_at and switch.start() > last_sync_at, (
+        "theme switch should sit at the bottom of the sidebar"
+    )
+    trailing = sidebar[switch.end() :]
+    assert not re.search(r"<(?:a|button|input)\b", trailing, re.IGNORECASE), (
+        "theme switch should be the last control in the sidebar"
+    )
+    sync_script = re.search(r"<script\b[^>]*>(?P<body>.*?)</script>", trailing, re.DOTALL)
+    assert sync_script is not None, "the theme checkbox has no adjacent sync script"
+    for needle in ("theme-toggle", "checked", "data-theme"):
+        assert needle in sync_script["body"], (
+            f"the adjacent theme sync script is missing {needle!r}"
+        )
+    for path, html in pages.items():
+        assert _theme_switch(html) is not None, f"theme switch missing from {path}"
+
+    # The no-flash inline script reads the stored choice (or the OS preference)
+    # and sets data-theme before the stylesheet is parsed.
+    head = _head(pages["/"])
+    stylesheet = re.search(r"<link\b[^>]*rel=['\"]stylesheet['\"][^>]*>", head, re.DOTALL)
+    assert stylesheet is not None, "no stylesheet link in <head>"
+    inline_scripts = [
+        match
+        for match in re.finditer(r"<script(?P<attrs>[^>]*)>(?P<body>.*?)</script>", head, re.DOTALL)
+        if "src=" not in match["attrs"] and "importmap" not in match["attrs"]
+    ]
+    theme_scripts = [match for match in inline_scripts if "data-theme" in match["body"]]
+    assert theme_scripts, "no inline <head> script sets data-theme before paint"
+    theme_script = theme_scripts[0]
+    assert theme_script.start() < stylesheet.start(), (
+        "the theme script must run before the stylesheet to avoid a flash"
+    )
+    script = theme_script["body"]
+    for needle in (
+        "localStorage",
+        "getItem",
+        "ytpm-theme",
+        "matchMedia",
+        "prefers-color-scheme",
+        "documentElement",
+        "data-theme",
+    ):
+        assert needle in script, f"no-flash head script is missing {needle!r}"
+
+    # Core tokens get a real dark override, plus a matching color-scheme per theme.
+    css = client.get("/static/css/app.css").get_data(as_text=True)
+    rules = _css_rules(css)
+    assert _theme_declaration(rules, "dark", "color-scheme") == "dark", (
+        "the dark theme does not set color-scheme: dark"
+    )
+    assert _theme_declaration(rules, "light", "color-scheme") == "light", (
+        "the light theme does not set color-scheme: light"
+    )
+    core_tokens = (
+        "--md-sys-color-surface",
+        "--md-sys-color-on-surface",
+        "--md-sys-color-surface-container",
+        "--md-sys-color-primary",
+        "--md-sys-color-on-primary",
+        "--md-sys-color-on-surface-variant",
+    )
+    for token in core_tokens:
+        light = _css_declaration(rules, ":root", token)
+        dark = _theme_declaration(rules, "dark", token)
+        assert light, f"{token} is not defined on :root"
+        assert dark, f'{token} has no [data-theme="dark"] override'
+    for token in core_tokens[:4]:
+        dark = _theme_declaration(rules, "dark", token)
+        assert dark != _css_declaration(rules, ":root", token), (
+            f"{token} is identical in the light and dark themes"
+        )
+
+    toggle_selectors = [selectors for selectors, _ in rules if "data-theme-toggle" in selectors]
+    assert toggle_selectors, "app.css does not style the [data-theme-toggle] switch"
+    assert ".theme-switch-knob" in css, "app.css does not render the switch knob with a span"
+    assert not re.search(r"input\[data-theme-toggle\][^{]*::(?:before|after)", css), (
+        "the switch knob must not be drawn by a pseudo-element on the input"
+    )
+
+    # A served module wires the checkbox to localStorage and the html attribute.
+    sources = _served_js_sources(client)
+    wired = {name: source for name, source in sources.items() if "data-theme-toggle" in source}
+    assert wired, "no served /static/js module queries [data-theme-toggle]"
+    for name, source in wired.items():
+        assert "addEventListener" in source, f"{name} never listens for the switch"
+        assert "ytpm-theme" in source, f"{name} does not use the ytpm-theme storage key"
+        assert "localStorage" in source and "setItem" in source, (
+            f"{name} does not persist the explicit choice"
+        )
+        assert "documentElement" in source, f"{name} does not set data-theme on the <html> element"
+
+
+def _root_tokens(rules: list[tuple[str, str]]) -> dict[str, str]:
+    tokens: dict[str, str] = {}
+    for selectors, body in rules:
+        if ":root" not in [part.strip() for part in selectors.split(",")]:
+            continue
+        for name, value in re.findall(r"(--[\w-]+)\s*:\s*([^;]+);", body):
+            tokens.setdefault(name, value.strip())
+    return tokens
+
+
+def _theme_tokens(rules: list[tuple[str, str]], theme: str) -> dict[str, str]:
+    """Resolve one theme's token environment, falling back to the :root values."""
+    tokens = _root_tokens(rules)
+    for selectors, body in rules:
+        parts = [part.strip() for part in selectors.split(",")]
+        if not any(f'[data-theme="{theme}"]' in part for part in parts):
+            continue
+        for name, value in re.findall(r"(--[\w-]+)\s*:\s*([^;]+);", body):
+            tokens[name] = value.strip()
+    return tokens
+
+
+def _substitute_tokens(tokens: dict[str, str], value: str, depth: int = 0) -> str:
+    return _resolve_var([], value, depth=depth, tokens=tokens)
+
+
+def _parse_css_color(value: str) -> tuple[float, float, float] | None:
+    value = value.strip().lower()
+    hex_match = re.fullmatch(r"#([0-9a-f]{3}|[0-9a-f]{6})", value)
+    if hex_match:
+        digits = hex_match.group(1)
+        if len(digits) == 3:
+            digits = "".join(char * 2 for char in digits)
+        return tuple(int(digits[index : index + 2], 16) / 255 for index in (0, 2, 4))
+    rgb_match = re.fullmatch(
+        r"rgba?\(\s*([\d.]+%?)[\s,]+([\d.]+%?)[\s,]+([\d.]+%?)(?:[\s,/]+[\d.]+%?)?\s*\)",
+        value,
+    )
+    if not rgb_match:
+        return None
+    channels: list[float] = []
+    for channel in rgb_match.groups():
+        if channel.endswith("%"):
+            channels.append(float(channel[:-1]) / 100)
+        else:
+            channels.append(float(channel) / 255)
+    return channels[0], channels[1], channels[2]
+
+
+def _relative_luminance(color: tuple[float, float, float]) -> float:
+    def linearize(channel: float) -> float:
+        if channel <= 0.04045:
+            return channel / 12.92
+        return ((channel + 0.055) / 1.055) ** 2.4
+
+    red, green, blue = (linearize(channel) for channel in color)
+    return 0.2126 * red + 0.7152 * green + 0.0722 * blue
+
+
+def _contrast_ratio(
+    foreground: tuple[float, float, float],
+    background: tuple[float, float, float],
+) -> float:
+    lighter, darker = sorted(
+        (_relative_luminance(foreground), _relative_luminance(background)),
+        reverse=True,
+    )
+    return (lighter + 0.05) / (darker + 0.05)
+
+
+def _rule_color(
+    rules: list[tuple[str, str]],
+    selector: str,
+    properties: tuple[str, ...],
+) -> str:
+    for property_name in properties:
+        value = _css_declaration(rules, selector, property_name)
+        if value:
+            return value
+    return ""
+
+
+def test_dark_palette_is_complete_and_state_colors_use_theme_tokens(
+    client: FlaskClient,
+) -> None:
+    """Slice B: every light token gets a dark value and state colors use tokens."""
+    css = client.get("/static/css/app.css").get_data(as_text=True)
+    rules = _css_rules(css)
+
+    # A dark value must be declared for each color token, rather than silently
+    # inheriting the light value through the :root cascade.
+    root_tokens = _root_tokens(rules)
+    color_tokens = sorted(token for token in root_tokens if token.startswith("--md-sys-color-"))
+    assert color_tokens, "app.css declares no --md-sys-color-* tokens on :root"
+    missing_dark = [token for token in color_tokens if not _theme_declaration(rules, "dark", token)]
+    assert not missing_dark, 'the [data-theme="dark"] palette does not override: ' + ", ".join(
+        missing_dark
+    )
+
+    # The state colors that used to be literals must reference theme tokens so
+    # each theme can pick its own legible value.
+    state_rules = {
+        '.note-status[data-state="saved"]': ("color",),
+        ".snackbar": ("color", "background"),
+        ".status-available": ("color", "background"),
+    }
+    for selector, properties in state_rules.items():
+        for property_name in properties:
+            properties_to_read = (
+                ("color",) if property_name == "color" else ("background", "background-color")
+            )
+            value = _rule_color(rules, selector, properties_to_read)
+            assert value, f"app.css declares no {property_name} for {selector}"
+            literals = re.findall(
+                r"#[0-9a-fA-F]{3,8}\b|\b(?:rgb|rgba|hsl|hsla)\s*\([^)]*\)",
+                value,
+                re.IGNORECASE,
+            )
+            assert not literals, f"{selector} {property_name} still hardcodes a color: {value!r}"
+            assert "var(--" in value, f"{selector} {property_name} is not a theme token: {value!r}"
+
+    # The paper claims both themes stay legible, so check the WCAG contrast of
+    # each state color against the surface it is painted on.
+    minimum_contrast = 4.5
+    for theme in ("light", "dark"):
+        tokens = _theme_tokens(rules, theme)
+        surface = _substitute_tokens(tokens, "var(--md-sys-color-surface)")
+        checks = [
+            (
+                '.note-status[data-state="saved"]',
+                _rule_color(rules, '.note-status[data-state="saved"]', ("color",)),
+                surface,
+            )
+        ]
+        for selector in (".snackbar", ".status-available"):
+            checks.append(
+                (
+                    selector,
+                    _rule_color(rules, selector, ("color",)),
+                    _rule_color(rules, selector, ("background", "background-color")),
+                )
+            )
+        for label, foreground, background in checks:
+            foreground_color = _parse_css_color(_substitute_tokens(tokens, foreground))
+            background_color = _parse_css_color(_substitute_tokens(tokens, background))
+            assert foreground_color is not None, (
+                f"{theme}: {label} color is not a solid color: {foreground!r}"
+            )
+            assert background_color is not None, (
+                f"{theme}: {label} background is not a solid color: {background!r}"
+            )
+            ratio = _contrast_ratio(foreground_color, background_color)
+            assert ratio >= minimum_contrast, (
+                f"{theme}: {label} contrast is {ratio:.2f}:1, below {minimum_contrast}:1 "
+                f"({foreground} on {background})"
+            )
+
+
+def test_theme_text_and_switch_contrast(client: FlaskClient) -> None:
+    """The Material text token and the off-state switch clear WCAG contrast."""
+    css = client.get("/static/css/app.css").get_data(as_text=True)
+    rules = _css_rules(css)
+
+    for theme in ("light", "dark"):
+        tokens = _theme_tokens(rules, theme)
+        text = _parse_css_color(
+            _substitute_tokens(tokens, "var(--md-sys-color-on-surface-variant)")
+        )
+        assert text is not None, f"{theme}: on-surface-variant is not a solid color"
+        text_backgrounds = {
+            "global search label": "--md-sys-color-surface-container",
+            "New playlist dialog text": "--md-sys-color-surface-container-high",
+        }
+        for label, token in text_backgrounds.items():
+            background = _parse_css_color(_substitute_tokens(tokens, f"var({token})"))
+            assert background is not None, f"{theme}: {label} background is not solid"
+            ratio = _contrast_ratio(text, background)
+            assert ratio >= 4.5, f"{theme}: {label} contrast is {ratio:.2f}:1, below 4.5:1"
+
+        sidebar = _parse_css_color(
+            _substitute_tokens(tokens, "var(--md-sys-color-surface-container)")
+        )
+        assert sidebar is not None, f"{theme}: sidebar surface is not a solid color"
+        for selector in (
+            f'html[data-theme="{theme}"] .theme-switch-track',
+            f'html[data-theme="{theme}"] .theme-switch-knob',
+        ):
+            value = _rule_color(rules, selector, ("background", "background-color"))
+            assert value, f"app.css declares no background for {selector}"
+            color = _parse_css_color(_substitute_tokens(tokens, value))
+            assert color is not None, f"{theme}: {selector} background is not solid"
+            ratio = _contrast_ratio(color, sidebar)
+            assert ratio >= 3.0, (
+                f"{theme}: {selector} contrast is {ratio:.2f}:1 against the sidebar, below 3:1"
+            )

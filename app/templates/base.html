@@ -1,9 +1,26 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="light">
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>{% block title %}YouTube Playlist Manager{% endblock %}</title>
+    <script>
+      (function () {
+        var theme = null;
+        try {
+          theme = localStorage.getItem("ytpm-theme");
+        } catch (error) {
+          theme = null;
+        }
+        if (theme !== "light" && theme !== "dark") {
+          theme =
+            window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches
+              ? "dark"
+              : "light";
+        }
+        document.documentElement.setAttribute("data-theme", theme);
+      })();
+    </script>
     <link rel="stylesheet" href="{{ url_for('static', filename='css/app.css') }}">
     <script type="importmap">
       {
@@ -138,6 +155,32 @@
             {% if active_view == 'orphaned' %}aria-current="page"{% endif %}
           >Orphaned videos</a>
         </nav>
+
+        <label class="theme-switch">
+          <span class="theme-switch-label">Dark mode</span>
+          <span class="theme-switch-control">
+            <input
+              id="theme-toggle"
+              class="theme-switch-input"
+              type="checkbox"
+              role="switch"
+              data-theme-toggle
+              aria-label="Dark mode"
+            >
+            <span class="theme-switch-track" aria-hidden="true">
+              <span class="theme-switch-knob"></span>
+            </span>
+          </span>
+        </label>
+        <script>
+          (function () {
+            var toggle = document.getElementById("theme-toggle");
+            if (toggle) {
+              toggle.checked =
+                document.documentElement.getAttribute("data-theme") === "dark";
+            }
+          })();
+        </script>
       </aside>
 
       <main id="main-content" class="main-content" tabindex="-1">
