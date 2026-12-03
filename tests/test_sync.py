@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 import sqlite3
+from collections.abc import Callable
 from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
 from flask import Flask
 from flask.testing import FlaskClient
+from googleapiclient.errors import HttpError
 
 from app import create_app, db, sync, youtube_client
 from app.sync import LAST_SYNC_KEY, get_last_sync_at, sync_all
+from app.youtube_api import PlaylistNotFoundError
 from tests.fake_youtube import FakeYouTubeAPI
 
 
@@ -217,6 +220,61 @@ def test_deleted_playlist_removes_playlist_and_memberships_only(
     assert _note(conn, "v1")["note"] == "still here"
     assert summary["playlists_removed"] == 1
     assert summary["memberships_removed"] == 1
+
+
+def test_unreadable_playlist_is_skipped_without_failing_the_sync(
+    conn: sqlite3.Connection, fake: FakeYouTubeAPI
+) -> None:
+    # ``playlists.list(mine=true)`` returns system playlists such as Watch later,
+    # but ``playlistItems.list`` rejects them with 404 playlistNotFound.
+    fake.add_playlist("WL", "Watch later")
+    fake.add_playlist("p1", "Mine")
+    fake.add_video("v1")
+    fake.add_to_playlist("p1", "v1")
+    fake.item_errors["WL"] = PlaylistNotFoundError("WL")
+
+    summary = sync_all(fake, conn=conn)
+
+    assert _playlists(conn) == {"p1": "Mine"}
+    assert _memberships(conn) == [("p1", "v1", 0)]
+    assert summary["playlists_added"] == 1
+    assert summary["playlists_removed"] == 0
+
+
+def test_playlist_that_becomes_unreadable_is_removed_locally(
+    conn: sqlite3.Connection, fake: FakeYouTubeAPI
+) -> None:
+    fake.add_playlist("p1", "Mine")
+    fake.add_video("v1")
+    fake.add_to_playlist("p1", "v1")
+    sync_all(fake, conn=conn)
+    _add_note(conn, "v1", "still here")
+
+    fake.item_errors["p1"] = PlaylistNotFoundError("p1")
+    summary = sync_all(fake, conn=conn)
+
+    assert _playlists(conn) == {}
+    assert _memberships(conn) == []
+    assert summary["playlists_removed"] == 1
+    assert summary["memberships_removed"] == 1
+    # The video and its note survive; only the playlist is gone.
+    assert _video(conn, "v1")["status"] == "available"
+    assert _note(conn, "v1")["note"] == "still here"
+
+
+def test_other_playlist_read_errors_still_fail_the_sync(
+    conn: sqlite3.Connection,
+    fake: FakeYouTubeAPI,
+    youtube_http_error: Callable[..., HttpError],
+) -> None:
+    fake.add_playlist("p1", "Mine")
+    fake.item_errors["p1"] = youtube_http_error(503, "backend down")
+
+    with pytest.raises(HttpError):
+        sync_all(fake, conn=conn)
+
+    assert _playlists(conn) == {}
+    assert get_last_sync_at(conn) is None
 
 
 def test_reorder_on_youtube_is_mirrored(conn: sqlite3.Connection, fake: FakeYouTubeAPI) -> None:

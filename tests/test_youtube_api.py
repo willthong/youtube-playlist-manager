@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 import pytest
+from googleapiclient.errors import HttpError
 
 from app import youtube_api
 
@@ -30,6 +32,7 @@ class FakeCollection:
         update_response: dict[str, Any] | None = None,
     ) -> None:
         self.pages = pages
+        self.error: Exception | None = None
         self.calls: list[dict[str, Any]] = []
         self.write_calls: list[tuple[str, dict[str, Any]]] = []
         self.insert_response = insert_response or {}
@@ -38,6 +41,8 @@ class FakeCollection:
 
     def list(self, **kwargs: Any) -> FakeRequest:
         self.calls.append(kwargs)
+        if self.error is not None:
+            raise self.error
         self._cursor = 0
         return FakeRequest(self.pages[0] if self.pages else {"items": []})
 
@@ -139,6 +144,31 @@ def test_list_playlist_items_paginates_for_the_requested_playlist() -> None:
             "playlistId": "p1",
         }
     ]
+
+
+def test_list_playlist_items_maps_404_to_playlist_not_found(
+    youtube_http_error: Callable[..., HttpError],
+) -> None:
+    service = FakeService()
+    service.playlist_items_collection.error = youtube_http_error(
+        404,
+        "The playlist identified with the request's playlistId parameter cannot be found.",
+        youtube_reason="playlistNotFound",
+        youtube_status="NOT_FOUND",
+    )
+
+    with pytest.raises(youtube_api.PlaylistNotFoundError):
+        youtube_api.YouTubeAPI(service).list_playlist_items("WL")
+
+
+def test_list_playlist_items_leaves_other_errors_alone(
+    youtube_http_error: Callable[..., HttpError],
+) -> None:
+    service = FakeService()
+    service.playlist_items_collection.error = youtube_http_error(503, "backend down")
+
+    with pytest.raises(HttpError):
+        youtube_api.YouTubeAPI(service).list_playlist_items("p1")
 
 
 def test_get_videos_batches_fifty_ids_and_skips_missing_videos() -> None:

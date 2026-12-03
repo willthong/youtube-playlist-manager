@@ -16,6 +16,8 @@ from __future__ import annotations
 from collections.abc import Iterable, Iterator
 from typing import Any
 
+from googleapiclient.errors import HttpError
+
 from app.youtube_client import build_youtube_service
 
 PLAYLISTS_PART = "snippet,status"
@@ -29,6 +31,17 @@ BATCH_SIZE = 50
 
 class PlaylistItemNotFoundError(LookupError):
     """Raised when a video is not an item of the expected playlist."""
+
+
+class PlaylistNotFoundError(LookupError):
+    """Raised when YouTube will not serve a playlist's items.
+
+    ``playlists.list(mine=true)`` can return playlists that
+    ``playlistItems.list`` then rejects with HTTP 404 ``playlistNotFound``.
+    System playlists such as Watch later and Liked videos behave this way, and a
+    playlist deleted between the two calls looks the same. Callers that only
+    enumerate playlists (the sync engine) skip these instead of failing.
+    """
 
 
 class YouTubeAPI:
@@ -45,12 +58,21 @@ class YouTubeAPI:
         return self._collect(self._service.playlists(), PLAYLISTS_PART, mine=True)
 
     def list_playlist_items(self, playlist_id: str) -> list[dict[str, Any]]:
-        """Return all items of ``playlist_id`` in playlist order."""
-        return self._collect(
-            self._service.playlistItems(),
-            PLAYLIST_ITEMS_PART,
-            playlistId=playlist_id,
-        )
+        """Return all items of ``playlist_id`` in playlist order.
+
+        Raises :class:`PlaylistNotFoundError` when YouTube returns 404: the
+        playlist is gone or is one of the system playlists it will not serve.
+        """
+        try:
+            return self._collect(
+                self._service.playlistItems(),
+                PLAYLIST_ITEMS_PART,
+                playlistId=playlist_id,
+            )
+        except HttpError as exc:
+            if exc.status_code == 404:
+                raise PlaylistNotFoundError(playlist_id) from exc
+            raise
 
     def find_playlist_item_id(self, playlist_id: str, video_id: str) -> str | None:
         """Return YouTube's item id for ``video_id`` in ``playlist_id``.
