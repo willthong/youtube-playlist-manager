@@ -49,26 +49,37 @@
 
         <nav class="playlist-nav" aria-label="Playlists">
           <h2>Playlists</h2>
-          {% if playlists %}
-          <ul>
-            {% for playlist in playlists %}
-            <li>
-              <a
-                href="{{ url_for('main.playlist_view', playlist_id=playlist.id) }}"
-                class="playlist-link{% if active_playlist_id == playlist.id %} is-active{% endif %}"
-                data-drop-target="playlist"
-                data-playlist-id="{{ playlist.id }}"
-                {% if active_playlist_id == playlist.id %}aria-current="page"{% endif %}
-              >
-                <span class="playlist-title">{{ playlist.title or 'Untitled playlist' }}</span>
-                <span class="playlist-count">{{ playlist.video_count }}</span>
-              </a>
-            </li>
+          <ul id="visible-playlist-list" class="playlist-list">
+            {% for playlist in visible_playlists %}
+            {% set is_hidden = false %}
+            {% include "_playlist_nav_item.html" %}
             {% endfor %}
           </ul>
-          {% else %}
-          <p class="sidebar-empty">No playlists yet.</p>
-          {% endif %}
+          <p
+            id="playlist-nav-empty"
+            class="sidebar-empty"
+            {% if visible_playlists %}hidden{% endif %}
+          >
+            {% if playlists %}No visible playlists.{% else %}No playlists yet.{% endif %}
+          </p>
+
+          <details
+            id="hidden-playlists"
+            class="hidden-playlists"
+            {% if hidden_playlists %}
+            {% if active_playlist_id and hidden_playlists | selectattr('id', 'equalto', active_playlist_id) | list %}open{% endif %}
+            {% else %}hidden{% endif %}
+          >
+            <summary>
+              Hidden playlists (<span id="hidden-playlist-count">{{ hidden_playlists|length }}</span>)
+            </summary>
+            <ul id="hidden-playlist-list" class="playlist-list">
+              {% for playlist in hidden_playlists %}
+              {% set is_hidden = true %}
+              {% include "_playlist_nav_item.html" %}
+              {% endfor %}
+            </ul>
+          </details>
         </nav>
 
         <div class="sidebar-actions">

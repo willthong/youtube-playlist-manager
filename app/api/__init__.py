@@ -1,9 +1,9 @@
 """REST API package: flask-smorest mounted under ``/api``.
 
 Each resource lives in its own blueprint module registered in :func:`init_app`;
-the spec configuration and the shared error handling live in one place. Notes
-and search are local-only, so their blueprints skip the OAuth
-``before_request`` guard that the YouTube-backed blueprints install.
+the spec configuration and the shared error handling live in one place. Notes,
+search and playlist visibility are local-only, so their blueprints skip the
+OAuth ``before_request`` guard that the YouTube-backed blueprints install.
 """
 
 from __future__ import annotations
@@ -43,12 +43,14 @@ def init_app(app: Flask) -> None:
     from app.api.playlists import bp as playlists_bp
     from app.api.search import bp as search_bp
     from app.api.sync import bp as sync_bp
+    from app.api.visibility import bp as visibility_bp
 
     register_blueprint(memberships_bp)
     register_blueprint(notes_bp)
     register_blueprint(playlists_bp)
     register_blueprint(search_bp)
     register_blueprint(sync_bp)
+    register_blueprint(visibility_bp)
 
 
 def document_auth_routes(app: Flask) -> None:

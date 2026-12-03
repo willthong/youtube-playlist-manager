@@ -20,6 +20,11 @@ unlisted playlists are ignored. Playlist and membership edits are pushed to
 YouTube immediately. Notes are stored in the local SQLite database and are never
 sent to YouTube. The app manages one Google account at a time.
 
+Playlists can also be hidden from the sidebar. Hiding is a local UI preference:
+it never changes the playlist or its contents on YouTube, and hidden playlists
+are collected in a collapsible section. Use the icon on a playlist row to hide
+or unhide it.
+
 ## What you need
 
 - Docker Engine with Docker Compose v2 (`docker compose version`)

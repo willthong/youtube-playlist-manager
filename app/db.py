@@ -144,8 +144,16 @@ CREATE TRIGGER IF NOT EXISTS notes_ad AFTER DELETE ON notes BEGIN
 END;
 """
 
+_V2_PLAYLIST_HIDDEN = """
+ALTER TABLE playlists ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0
+    CHECK (hidden IN (0, 1));
+"""
+
 #: Ordered ``(version, sql)`` pairs; ``version`` is the resulting user_version.
-MIGRATIONS: tuple[tuple[int, str], ...] = ((1, _V1_SCHEMA),)
+MIGRATIONS: tuple[tuple[int, str], ...] = (
+    (1, _V1_SCHEMA),
+    (2, _V2_PLAYLIST_HIDDEN),
+)
 
 #: Version a freshly migrated database ends up at.
 SCHEMA_VERSION = MIGRATIONS[-1][0]

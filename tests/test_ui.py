@@ -256,6 +256,82 @@ def test_playlist_links_and_active_state_follow_the_current_view(
     assert 'aria-current="page"' in tags["p2"]
 
 
+def _set_playlist_hidden(app: Flask, playlist_id: str) -> None:
+    with app.app_context():
+        conn = db.get_db()
+        conn.execute("UPDATE playlists SET hidden = 1 WHERE id = ?", (playlist_id,))
+        conn.commit()
+
+
+def _section(html: str, marker: str, closing: str = "</ul>") -> str:
+    """Return the fragment from ``marker`` to the next ``closing`` tag."""
+    start = html.index(marker)
+    return html[start : html.index(closing, start)]
+
+
+def test_hidden_playlists_move_to_a_collapsible_sidebar_section(
+    app: Flask,
+    client: FlaskClient,
+) -> None:
+    _seed_playlists(app, [("p1", "Visible one"), ("p2", "Hidden one")])
+    _set_playlist_hidden(app, "p2")
+
+    html = client.get("/playlists/p1").get_data(as_text=True)
+
+    visible = _section(html, 'id="visible-playlist-list"')
+    hidden = _section(html, 'id="hidden-playlist-list"')
+
+    assert 'href="/playlists/p1"' in visible
+    assert 'href="/playlists/p2"' not in visible
+    assert 'href="/playlists/p2"' in hidden
+    assert 'href="/playlists/p1"' not in hidden
+
+    assert 'id="hidden-playlists"' in html
+    assert 'id="hidden-playlist-count">1<' in html
+    assert 'class="playlist-visibility-toggle"' in visible
+    assert 'data-hidden="false"' in visible
+    assert 'data-hidden="true"' in hidden
+    assert 'aria-label="Hide playlist Visible one"' in visible
+    assert 'aria-label="Unhide playlist Hidden one"' in hidden
+
+    active_html = client.get("/playlists/p2").get_data(as_text=True)
+    active_details = active_html[active_html.index("<details") :]
+    active_details = active_details[: active_details.index(">")]
+    assert re.search(r"\sopen(?:\s|>)", active_details)
+
+
+def test_hidden_section_is_hidden_when_no_playlist_is_hidden(
+    app: Flask,
+    client: FlaskClient,
+) -> None:
+    _seed_playlists(app, [("p1", "One")])
+
+    html = client.get("/playlists/p1").get_data(as_text=True)
+    details = html[html.index("<details") :]
+    details = details[: details.index(">")]
+
+    assert 'id="hidden-playlists"' in details
+    assert re.search(r"\shidden(?:\s|>)", details)
+    assert 'id="hidden-playlist-list"' in html
+    assert html.index('href="/playlists/p1"') < html.index('id="hidden-playlists"')
+
+
+def test_index_prefers_a_visible_playlist(
+    app: Flask,
+    client: FlaskClient,
+) -> None:
+    _seed_playlists(app, [("p1", "Hidden one"), ("p2", "Visible one")])
+    _seed_playlist_videos(app, "p1", [{"id": "v1", "title": "Hidden row", "position": 0}])
+    _seed_playlist_videos(app, "p2", [{"id": "v2", "title": "Visible row", "position": 0}])
+    _set_playlist_hidden(app, "p1")
+
+    html = client.get("/").get_data(as_text=True)
+
+    assert _row_ids(html) == ["v2"]
+    assert "Visible row" in html
+    assert "Hidden row" not in html
+
+
 def test_empty_state_renders_without_playlists(client: FlaskClient) -> None:
     response = client.get("/")
 
