@@ -10,7 +10,7 @@ import pytest
 from flask import Flask, render_template_string
 from flask.testing import FlaskClient
 
-from app import auth, create_app, db
+from app import auth, create_app, db, sync
 from tests.fake_youtube import FakeYouTubeAPI
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -74,6 +74,20 @@ def _seed_playlists(
                 "INSERT INTO playlists (id, title, published_at, etag) VALUES (?, ?, ?, ?)",
                 (playlist_id, title, published_at, f"etag-{playlist_id}"),
             )
+        conn.commit()
+
+
+def _seed_app_state(app: Flask, key: str, value: object) -> None:
+    """Write one app_state row, replacing any previous value for the key."""
+    with app.app_context():
+        conn = db.get_db()
+        conn.execute(
+            """
+            INSERT INTO app_state (key, value) VALUES (?, ?)
+            ON CONFLICT (key) DO UPDATE SET value = excluded.value
+            """,
+            (key, json.dumps(value)),
+        )
         conn.commit()
 
 
@@ -931,3 +945,84 @@ def test_table_bulk_note_and_search_errors_use_the_shared_banner(
         source = client.get(f"/static/js/{asset}").get_data(as_text=True)
         assert "showError(error)" in source, asset
         assert "showError(error.message)" not in source, asset
+
+
+# -- slice 3: sync diagnostics for skipped playlists ------------------------
+
+SKIPS_STATE_KEY = sync.LAST_SYNC_SKIPS_KEY
+
+
+def test_sync_panel_renders_stored_skip_diagnostics(
+    app: Flask,
+    client: FlaskClient,
+) -> None:
+    malicious_title = '<script>alert("skip-title")</script>'
+    _seed_app_state(
+        app,
+        SKIPS_STATE_KEY,
+        [
+            {
+                "id": "PL-unreadable",
+                "title": "Recipes",
+                "reason": "unreadable",
+                "privacy_status": "private",
+            },
+            {
+                "id": "PL-unlisted",
+                "title": malicious_title,
+                "reason": "not_private",
+                "privacy_status": "unlisted",
+            },
+        ],
+    )
+
+    html = client.get("/").get_data(as_text=True)
+
+    assert "<details" in html
+    assert 'class="sync-skips"' in html
+    assert 'id="sync-skips"' in html
+    assert "2 playlist(s) skipped last sync" in html
+
+    assert 'data-skip-playlist-id="PL-unreadable"' in html
+    assert 'data-skip-reason="unreadable"' in html
+    assert 'data-skip-playlist-id="PL-unlisted"' in html
+    assert 'data-skip-reason="not_private"' in html
+
+    # The stored title renders as text, so a hostile title is escaped.
+    assert "Recipes" in html
+    assert malicious_title not in html
+    assert "&lt;script&gt;" in html
+
+    assert "YouTube would not serve it (404)" in html
+    assert "not private (unlisted)" in html
+
+
+@pytest.mark.parametrize(
+    "stored_skips",
+    [None, []],
+    ids=["key-absent", "empty-list"],
+)
+def test_sync_skips_block_is_absent_without_stored_skips(
+    app: Flask,
+    client: FlaskClient,
+    stored_skips: list[dict[str, object]] | None,
+) -> None:
+    if stored_skips is not None:
+        _seed_app_state(app, SKIPS_STATE_KEY, stored_skips)
+
+    html = client.get("/").get_data(as_text=True)
+
+    assert 'id="sync-skips"' not in html
+
+
+def test_app_js_warns_about_skipped_playlists(client: FlaskClient) -> None:
+    """Shallow static check: this repo has no browser/JS test harness.
+
+    The sync button's behaviour is only covered indirectly, by asserting that
+    the source handles the new summary field and warns in the console. There
+    is no test that executes this code in a browser or DOM.
+    """
+    source = (PROJECT_ROOT / "app" / "static" / "js" / "app.js").read_text(encoding="utf-8")
+
+    assert "skipped_playlists" in source
+    assert "console.warn" in source

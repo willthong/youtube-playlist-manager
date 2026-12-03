@@ -202,6 +202,38 @@ a {
   color: var(--md-sys-color-secondary);
 }
 
+.sync-skips {
+  font-size: 0.74rem;
+  color: var(--md-sys-color-secondary);
+}
+
+.sync-skips summary {
+  cursor: pointer;
+}
+
+.sync-skips ul {
+  display: grid;
+  gap: 0.35rem;
+  max-height: 9rem;
+  margin: 0.35rem 0 0;
+  padding: 0 0 0 1rem;
+  overflow-y: auto;
+}
+
+.sync-skips li {
+  display: grid;
+  gap: 0.1rem;
+}
+
+.sync-skip-title {
+  overflow-wrap: anywhere;
+}
+
+.sync-skip-reason {
+  font-size: 0.7rem;
+  opacity: 0.85;
+}
+
 .banner {
   padding: 0.55rem 0.65rem;
   font-size: 0.8rem;

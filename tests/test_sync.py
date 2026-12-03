@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import logging
 import sqlite3
 from collections.abc import Callable
 from datetime import datetime, timedelta
@@ -53,6 +55,17 @@ def _add_note(conn: sqlite3.Connection, video_id: str, note: str) -> None:
     conn.execute(
         "INSERT INTO notes (video_id, note, updated_at) VALUES (?, ?, ?)",
         (video_id, note, "2024-05-05T00:00:00+00:00"),
+    )
+    conn.commit()
+
+
+def _set_state(conn: sqlite3.Connection, key: str, value: str) -> None:
+    conn.execute(
+        """
+        INSERT INTO app_state (key, value) VALUES (?, ?)
+        ON CONFLICT (key) DO UPDATE SET value = excluded.value
+        """,
+        (key, value),
     )
     conn.commit()
 
@@ -393,6 +406,221 @@ def test_sync_defaults_to_real_client_build(
         assert summary["playlists_added"] == 1
         assert get_last_sync_at() == summary["last_sync_at"]
         assert db.get_db().execute("SELECT count(*) FROM playlists").fetchone()[0] == 1
+
+
+def test_no_skipped_playlists_is_an_empty_list(
+    conn: sqlite3.Connection, fake: FakeYouTubeAPI
+) -> None:
+    fake.add_playlist("p1", "Mine")
+    fake.add_video("v1")
+    fake.add_to_playlist("p1", "v1")
+
+    summary = sync_all(fake, conn=conn)
+
+    assert summary["skipped_playlists"] == []
+    assert sync.get_last_sync_skips(conn) == []
+
+
+def test_non_private_playlists_are_reported_as_skipped(
+    conn: sqlite3.Connection, fake: FakeYouTubeAPI
+) -> None:
+    fake.add_video("v1")
+    fake.add_playlist("pub", "Public One", privacy="public")
+    fake.add_playlist("unl", "Unlisted One", privacy="unlisted")
+    fake.add_playlist("p1", "Mine")
+    fake.add_to_playlist("p1", "v1")
+
+    summary = sync_all(fake, conn=conn)
+
+    assert summary["skipped_playlists"] == [
+        {"id": "pub", "title": "Public One", "reason": "not_private", "privacy_status": "public"},
+        {
+            "id": "unl",
+            "title": "Unlisted One",
+            "reason": "not_private",
+            "privacy_status": "unlisted",
+        },
+    ]
+    assert _playlists(conn) == {"p1": "Mine"}
+
+
+def test_unreadable_playlist_is_reported_as_skipped(
+    conn: sqlite3.Connection, fake: FakeYouTubeAPI
+) -> None:
+    fake.add_playlist("WL", "Watch later")
+    fake.add_playlist("p1", "Mine")
+    fake.add_video("v1")
+    fake.add_to_playlist("p1", "v1")
+    fake.item_errors["WL"] = PlaylistNotFoundError("WL")
+
+    summary = sync_all(fake, conn=conn)
+
+    assert summary["skipped_playlists"] == [
+        {
+            "id": "WL",
+            "title": "Watch later",
+            "reason": "unreadable",
+            "privacy_status": "private",
+        },
+    ]
+
+
+def test_skipped_playlists_follow_the_order_youtube_lists_them(
+    conn: sqlite3.Connection, fake: FakeYouTubeAPI
+) -> None:
+    fake.add_playlist("pub", "Public One", privacy="public")
+    fake.add_playlist("WL", "Watch later")
+    fake.add_playlist("unl", "Unlisted One", privacy="unlisted")
+    fake.add_playlist("p1", "Mine")
+    fake.item_errors["WL"] = PlaylistNotFoundError("WL")
+
+    summary = sync_all(fake, conn=conn)
+
+    assert [skip["id"] for skip in summary["skipped_playlists"]] == ["pub", "WL", "unl"]
+    assert [skip["reason"] for skip in summary["skipped_playlists"]] == [
+        "not_private",
+        "unreadable",
+        "not_private",
+    ]
+
+
+def test_missing_privacy_status_counts_as_private_and_is_not_skipped(
+    conn: sqlite3.Connection, fake: FakeYouTubeAPI
+) -> None:
+    fake.add_playlist("p1", "Mine")
+    del fake.playlists["p1"]["status"]["privacyStatus"]
+    fake.add_video("v1")
+    fake.add_to_playlist("p1", "v1")
+
+    summary = sync_all(fake, conn=conn)
+
+    assert summary["skipped_playlists"] == []
+    assert _playlists(conn) == {"p1": "Mine"}
+
+
+def test_playlist_without_id_is_not_reported_as_skipped(
+    conn: sqlite3.Connection, fake: FakeYouTubeAPI
+) -> None:
+    fake.add_playlist("", "No id")
+
+    summary = sync_all(fake, conn=conn)
+
+    assert summary["skipped_playlists"] == []
+    assert _playlists(conn) == {}
+
+
+def test_missing_title_is_reported_as_none(conn: sqlite3.Connection, fake: FakeYouTubeAPI) -> None:
+    fake.add_playlist("pub", "Temporary", privacy="public")
+    del fake.playlists["pub"]["snippet"]["title"]
+
+    summary = sync_all(fake, conn=conn)
+
+    assert summary["skipped_playlists"] == [
+        {"id": "pub", "title": None, "reason": "not_private", "privacy_status": "public"},
+    ]
+
+
+def test_each_skipped_playlist_is_logged_at_warning(
+    conn: sqlite3.Connection, fake: FakeYouTubeAPI, caplog: pytest.LogCaptureFixture
+) -> None:
+    fake.add_playlist("pub", "Recipes", privacy="unlisted")
+    fake.add_playlist("WL", "Watch later")
+    fake.item_errors["WL"] = PlaylistNotFoundError("WL")
+
+    with caplog.at_level(logging.WARNING, logger="app.sync"):
+        sync_all(fake, conn=conn)
+
+    warnings = [
+        record
+        for record in caplog.records
+        if record.name == "app.sync" and record.levelno == logging.WARNING
+    ]
+    assert len(warnings) == 2
+    messages = [record.getMessage() for record in warnings]
+    assert any(
+        "pub" in message and "Recipes" in message and "not_private" in message
+        for message in messages
+    )
+    assert any(
+        "WL" in message and "Watch later" in message and "unreadable" in message
+        for message in messages
+    )
+
+
+def test_skipped_playlists_are_persisted_after_a_sync(
+    conn: sqlite3.Connection, fake: FakeYouTubeAPI
+) -> None:
+    fake.add_playlist("pub", "Recipes", privacy="public")
+    fake.add_playlist("WL", "Watch later")
+    fake.item_errors["WL"] = PlaylistNotFoundError("WL")
+
+    summary = sync_all(fake, conn=conn)
+
+    expected = [
+        {"id": "pub", "title": "Recipes", "reason": "not_private", "privacy_status": "public"},
+        {
+            "id": "WL",
+            "title": "Watch later",
+            "reason": "unreadable",
+            "privacy_status": "private",
+        },
+    ]
+    assert summary["skipped_playlists"] == expected
+    assert sync.get_last_sync_skips(conn) == expected
+
+
+def test_empty_skips_overwrite_a_stale_persisted_value(
+    conn: sqlite3.Connection, fake: FakeYouTubeAPI
+) -> None:
+    stale = [{"id": "old", "title": "Old", "reason": "not_private", "privacy_status": "public"}]
+    _set_state(conn, sync.LAST_SYNC_SKIPS_KEY, json.dumps(stale))
+    fake.add_playlist("p1", "Mine")
+
+    summary = sync_all(fake, conn=conn)
+
+    assert summary["skipped_playlists"] == []
+    assert sync.get_last_sync_skips(conn) == []
+
+
+def test_get_last_sync_skips_is_empty_without_a_stored_value(conn: sqlite3.Connection) -> None:
+    assert sync.get_last_sync_skips(conn) == []
+
+
+@pytest.mark.parametrize("stored", ["not json", '{"skips": []}', '"unreadable"'])
+def test_get_last_sync_skips_ignores_unusable_json(conn: sqlite3.Connection, stored: str) -> None:
+    _set_state(conn, sync.LAST_SYNC_SKIPS_KEY, stored)
+
+    assert sync.get_last_sync_skips(conn) == []
+
+
+def test_get_last_sync_skips_uses_the_app_context_connection(db_path: Path) -> None:
+    app = create_app({"TESTING": True, "DATABASE_PATH": str(db_path)})
+    expected = [
+        {"id": "PL123", "title": "Recipes", "reason": "unreadable", "privacy_status": "private"}
+    ]
+
+    with app.app_context():
+        _set_state(db.get_db(), sync.LAST_SYNC_SKIPS_KEY, json.dumps(expected))
+
+        assert sync.get_last_sync_skips() == expected
+
+
+def test_failed_sync_does_not_persist_skips(
+    conn: sqlite3.Connection,
+    fake: FakeYouTubeAPI,
+    youtube_http_error: Callable[..., HttpError],
+) -> None:
+    fake.add_playlist("pub", "Recipes", privacy="public")
+    fake.add_playlist("p1", "Mine")
+    fake.add_video("v1")
+    fake.add_to_playlist("p1", "v1")
+    fake.videos_error = youtube_http_error(503, "backend down")
+
+    with pytest.raises(HttpError):
+        sync_all(fake, conn=conn)
+
+    assert get_last_sync_at(conn) is None
+    assert sync.get_last_sync_skips(conn) == []
 
 
 def test_app_factory_never_calls_youtube(db_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

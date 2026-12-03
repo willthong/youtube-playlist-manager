@@ -33,12 +33,14 @@ one from the stored refresh token.
 The returned summary is a flat ``dict`` of counters for the API/UI (issue #9):
 ``playlists_added``, ``playlists_updated``, ``playlists_removed``,
 ``videos_added``, ``videos_updated``, ``videos_unavailable``,
-``memberships_added``, ``memberships_updated``, ``memberships_removed`` and the
-recorded ``last_sync_at`` timestamp.
+``memberships_added``, ``memberships_updated``, ``memberships_removed``, the
+``skipped_playlists`` the sync left out (with their ids, titles, reasons and
+privacy statuses) and the recorded ``last_sync_at`` timestamp.
 """
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 import sqlite3
@@ -52,6 +54,9 @@ logger = logging.getLogger(__name__)
 
 #: ``app_state`` key holding the UTC ISO-8601 timestamp of the last successful sync.
 LAST_SYNC_KEY = "last_sync_at"
+
+#: ``app_state`` key holding a JSON list of the playlists the last sync skipped.
+LAST_SYNC_SKIPS_KEY = "last_sync_skips"
 
 AVAILABLE = "available"
 UNAVAILABLE = "unavailable"
@@ -103,7 +108,7 @@ def sync_all(
     summary: dict[str, Any] = dict.fromkeys(SUMMARY_COUNTERS, 0)
 
     try:
-        readable, remote_items = _readable_playlists(api)
+        readable, remote_items, skipped_playlists = _readable_playlists(api)
         remote_playlist_ids = set(remote_items)
 
         _upsert_playlists(connection, readable, summary)
@@ -150,7 +155,9 @@ def sync_all(
 
         last_sync_at = datetime.now(UTC).isoformat()
         _set_state(connection, LAST_SYNC_KEY, last_sync_at)
+        _set_state(connection, LAST_SYNC_SKIPS_KEY, json.dumps(skipped_playlists))
         summary["last_sync_at"] = last_sync_at
+        summary["skipped_playlists"] = skipped_playlists
         connection.commit()
     except BaseException:
         connection.rollback()
@@ -162,47 +169,72 @@ def sync_all(
 def get_last_sync_at(conn: sqlite3.Connection | None = None) -> str | None:
     """Return the recorded ``last_sync_at`` value, or ``None`` before a sync."""
     connection = conn if conn is not None else get_db()
-    row = connection.execute(
-        "SELECT value FROM app_state WHERE key = ?", (LAST_SYNC_KEY,)
-    ).fetchone()
-    return row["value"] if row is not None else None
+    return _get_state(connection, LAST_SYNC_KEY)
 
 
-def _private_playlists(playlists: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Keep only private playlists; a missing privacy status counts as private."""
-    kept: list[dict[str, Any]] = []
-    for playlist in playlists:
-        status = playlist.get("status") or {}
-        privacy = status.get("privacyStatus")
-        if privacy is None or privacy == PRIVATE:
-            kept.append(playlist)
-    return kept
+def get_last_sync_skips(conn: sqlite3.Connection | None = None) -> list[dict[str, Any]]:
+    """Return the playlists skipped by the last successful sync.
+
+    Returns ``[]`` when no sync has recorded a value yet or the stored JSON is
+    unusable, so callers never have to guard the result.
+    """
+    connection = conn if conn is not None else get_db()
+    value = _get_state(connection, LAST_SYNC_SKIPS_KEY)
+    if value is None:
+        return []
+    try:
+        decoded = json.loads(value)
+    except TypeError, ValueError:
+        return []
+    return decoded if isinstance(decoded, list) else []
 
 
 def _readable_playlists(
     api: YouTubeAPI,
-) -> tuple[list[dict[str, Any]], dict[str, list[dict[str, Any]]]]:
-    """Read private playlists and their items, skipping ones YouTube will not serve.
+) -> tuple[list[dict[str, Any]], dict[str, list[dict[str, Any]]], list[dict[str, Any]]]:
+    """Read private playlists and their items, recording every playlist skipped.
 
-    Returns the playlists that were read successfully together with their items.
-    A 404 means the playlist is a system playlist (Watch later, Liked videos)
-    or was deleted after being listed; either way it is not a playlist this app
-    can manage, so it is left out instead of failing the whole reconcile.
+    Returns the playlists that were read successfully, their items, and one
+    skip entry per playlist left out, in the order YouTube listed them. A
+    missing privacy status counts as private. Public and unlisted playlists are
+    not manageable here. A 404 means the playlist is a system playlist (Watch
+    later, Liked videos) or was deleted after being listed; either way it is
+    left out instead of failing the whole reconcile.
     """
     readable: list[dict[str, Any]] = []
     items_by_playlist: dict[str, list[dict[str, Any]]] = {}
-    for playlist in _private_playlists(api.list_my_playlists()):
+    skipped: list[dict[str, Any]] = []
+    for playlist in api.list_my_playlists():
         playlist_id = playlist.get("id")
         if not playlist_id:
+            continue
+        status = playlist.get("status") or {}
+        privacy = status.get("privacyStatus")
+        if privacy is not None and privacy != PRIVATE:
+            skipped.append(_skip_entry(playlist, "not_private", privacy))
             continue
         try:
             items = _fetch_items(api, playlist_id)
         except PlaylistNotFoundError:
-            logger.info("Skipping unreadable YouTube playlist %s", playlist_id)
+            skipped.append(_skip_entry(playlist, "unreadable", privacy))
             continue
         readable.append(playlist)
         items_by_playlist[playlist_id] = items
-    return readable, items_by_playlist
+    return readable, items_by_playlist, skipped
+
+
+def _skip_entry(playlist: dict[str, Any], reason: str, privacy: str | None) -> dict[str, Any]:
+    """Describe one skipped playlist and log why it was left out."""
+    playlist_id = str(playlist.get("id"))
+    title = (playlist.get("snippet") or {}).get("title")
+    label = f"'{title}' ({playlist_id})" if title else f"({playlist_id})"
+    logger.warning("Skipping YouTube playlist %s: %s", label, reason)
+    return {
+        "id": playlist_id,
+        "title": title,
+        "reason": reason,
+        "privacy_status": privacy,
+    }
 
 
 def _fetch_items(api: YouTubeAPI, playlist_id: str) -> list[dict[str, Any]]:
@@ -456,6 +488,12 @@ def _parse_duration(value: str | None) -> int | None:
         return None
     parts = {name: int(amount) if amount else 0 for name, amount in match.groupdict().items()}
     return parts["days"] * 86400 + parts["hours"] * 3600 + parts["minutes"] * 60 + parts["seconds"]
+
+
+def _get_state(connection: sqlite3.Connection, key: str) -> str | None:
+    """Return the stored ``app_state`` value for ``key``, or ``None`` if unset."""
+    row = connection.execute("SELECT value FROM app_state WHERE key = ?", (key,)).fetchone()
+    return row["value"] if row is not None else None
 
 
 def _set_state(connection: sqlite3.Connection, key: str, value: str) -> None:

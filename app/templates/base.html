@@ -91,6 +91,27 @@
               Never synced
               {% endif %}
             </p>
+            {% if last_sync_skips %}
+            <details class="sync-skips" id="sync-skips">
+              <summary>{{ last_sync_skips|length }} playlist(s) skipped last sync</summary>
+              <ul>
+                {% for skip in last_sync_skips %}
+                <li data-skip-playlist-id="{{ skip.id }}" data-skip-reason="{{ skip.reason }}">
+                  <span class="sync-skip-title">{{ skip.title or skip.id }}</span>
+                  <span class="sync-skip-reason">
+                    {%- if skip.reason == "unreadable" -%}
+                      YouTube would not serve it (404)
+                    {%- elif skip.reason == "not_private" -%}
+                      not private{% if skip.privacy_status %} ({{ skip.privacy_status }}){% endif %}
+                    {%- else -%}
+                      {{ skip.reason }}
+                    {%- endif -%}
+                  </span>
+                </li>
+                {% endfor %}
+              </ul>
+            </details>
+            {% endif %}
           </div>
         </div>
 

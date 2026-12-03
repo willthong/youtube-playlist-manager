@@ -269,3 +269,49 @@ def test_failed_mutation_stays_local_then_next_sync_reconciles_to_remote(
 
     assert synced.status_code == 200
     assert _memberships(db_path) == [("p1", "v2", 0), ("p2", "v2", 0), ("p2", "v3", 1)]
+
+
+def test_sync_summary_reports_skipped_playlists(
+    client: FlaskClient,
+    fake: FakeYouTubeAPI,
+) -> None:
+    fake.add_playlist("p1", "One")
+    fake.add_playlist("pub", "Public list", privacy="public")
+    fake.add_playlist("WL", "Watch later")
+    fake.add_video("v1")
+    fake.add_to_playlist("p1", "v1")
+    fake.item_errors["WL"] = PlaylistNotFoundError("WL")
+
+    response = client.post("/api/sync")
+
+    assert response.status_code == 200
+    body = response.get_json()
+    assert body["playlists_added"] == 1
+    assert body["skipped_playlists"] == [
+        {
+            "id": "pub",
+            "title": "Public list",
+            "reason": "not_private",
+            "privacy_status": "public",
+        },
+        {
+            "id": "WL",
+            "title": "Watch later",
+            "reason": "unreadable",
+            "privacy_status": "private",
+        },
+    ]
+
+
+def test_sync_summary_skipped_playlists_is_empty_when_nothing_skipped(
+    client: FlaskClient,
+    fake: FakeYouTubeAPI,
+) -> None:
+    fake.add_playlist("p1", "One")
+    fake.add_video("v1")
+    fake.add_to_playlist("p1", "v1")
+
+    response = client.post("/api/sync")
+
+    assert response.status_code == 200
+    assert response.get_json()["skipped_playlists"] == []

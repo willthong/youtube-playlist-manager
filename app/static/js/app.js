@@ -276,7 +276,15 @@ function initSyncButton() {
         method: "POST",
       });
       setLastSync(summary?.last_sync_at);
-      showSnackbar("Sync complete.");
+      const skipped = summary?.skipped_playlists || [];
+      if (skipped.length > 0) {
+        console.warn("[sync] skipped playlists", skipped);
+        showSnackbar(
+          `Sync complete; ${skipped.length} playlist(s) skipped. See the sync panel.`,
+        );
+      } else {
+        showSnackbar("Sync complete.");
+      }
       document.dispatchEvent(new CustomEvent("app:sync-complete", { detail: summary }));
       if (document.body.dataset.reloadAfterSync === "true") {
         window.setTimeout(() => window.location.reload(), 400);

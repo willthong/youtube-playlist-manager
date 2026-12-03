@@ -136,6 +136,7 @@ def _render(
             playlists if playlists is not None else playlist_repository.list_playlists(conn)
         ),
         "last_sync_at": sync.get_last_sync_at(conn),
+        "last_sync_skips": sync.get_last_sync_skips(conn),
         "active_playlist_id": active_playlist_id,
         "active_view": active_view,
         "q": extra.pop("q", ""),

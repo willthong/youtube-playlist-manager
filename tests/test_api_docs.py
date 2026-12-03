@@ -30,7 +30,7 @@ EXPECTED_PATHS = {
 HTTP_METHODS = {"get", "put", "post", "delete", "options", "head", "patch", "trace"}
 
 #: Counters the sync response must document.
-SYNC_FIELDS = {
+SYNC_COUNTERS = {
     "playlists_added",
     "playlists_updated",
     "playlists_removed",
@@ -40,8 +40,10 @@ SYNC_FIELDS = {
     "memberships_added",
     "memberships_updated",
     "memberships_removed",
-    "last_sync_at",
 }
+
+#: Fields of one entry in the sync response's ``skipped_playlists`` list.
+SKIPPED_PLAYLIST_FIELDS = {"id", "title", "reason", "privacy_status"}
 
 
 @pytest.fixture
@@ -126,10 +128,28 @@ def test_sync_documents_its_summary_schema(spec: dict) -> None:
 
     assert schema == {"$ref": "#/components/schemas/SyncSummary"}
     summary = spec["components"]["schemas"]["SyncSummary"]
-    assert set(summary["required"]) == SYNC_FIELDS
-    assert set(summary["properties"]) == SYNC_FIELDS
-    counters = {
-        name: field for name, field in summary["properties"].items() if name != "last_sync_at"
-    }
+    documented = SYNC_COUNTERS | {"skipped_playlists", "last_sync_at"}
+    assert set(summary["required"]) == documented
+    assert set(summary["properties"]) == documented
+    counters = {name: summary["properties"][name] for name in SYNC_COUNTERS}
     assert all(field["type"] == "integer" for field in counters.values())
     assert summary["properties"]["last_sync_at"]["type"] == "string"
+
+
+def test_sync_documents_its_skipped_playlist_schema(spec: dict) -> None:
+    summary = spec["components"]["schemas"]["SyncSummary"]
+    skipped = summary["properties"]["skipped_playlists"]
+
+    assert skipped["type"] == "array"
+    assert skipped["items"] == {"$ref": "#/components/schemas/SkippedPlaylist"}
+    entry = spec["components"]["schemas"]["SkippedPlaylist"]
+    assert set(entry["properties"]) == SKIPPED_PLAYLIST_FIELDS
+    assert set(entry["required"]) <= SKIPPED_PLAYLIST_FIELDS
+    # The id and the reason are always present; a playlist YouTube described
+    # without a title or privacy status still gets an entry.
+    assert {"id", "reason"} <= set(entry["required"])
+    for name, field in entry["properties"].items():
+        if name in {"id", "reason"}:
+            assert field["type"] == "string"
+        else:
+            assert field["type"] == ["string", "null"]
