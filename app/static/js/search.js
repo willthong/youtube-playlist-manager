@@ -44,7 +44,7 @@ function buildNoteCell(video) {
   const field = document.createElement("textarea");
   field.className = "note-input";
   field.name = "note";
-  field.rows = 2;
+  field.rows = 1;
   field.maxLength = NOTE_MAX_LENGTH;
   field.draggable = false;
   field.setAttribute("aria-label", `Note for ${video.title || "Untitled video"}`);

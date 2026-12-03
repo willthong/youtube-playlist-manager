@@ -690,6 +690,7 @@ def test_playlist_rows_render_an_editable_note_field_with_shared_module(
 
         assert set(fields) == {"v1", "v2"}
         for match in fields.values():
+            assert 'rows="1"' in match["attrs"]
             assert 'maxlength="1000"' in match["attrs"]
             assert "aria-label=" in match["attrs"]
             assert 'data-video-id="' in match["attrs"]
@@ -970,6 +971,9 @@ def test_library_views_reference_their_local_modules(
         served = client.get(f"/static/js/{asset}")
         assert served.status_code == 200
         assert "javascript" in served.content_type
+
+    search_js = client.get("/static/js/search.js").get_data(as_text=True)
+    assert "field.rows = 1" in search_js
 
 
 # -- issue #13: shared error banner and no retry queue ----------------------
