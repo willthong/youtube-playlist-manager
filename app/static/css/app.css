@@ -673,6 +673,9 @@ html[data-theme="dark"] .theme-switch-knob {
 }
 
 .bulk-toolbar {
+  position: sticky;
+  top: 0.5rem;
+  z-index: 10;
   display: flex;
   flex-wrap: wrap;
   gap: 0.75rem;
@@ -683,6 +686,7 @@ html[data-theme="dark"] .theme-switch-knob {
   background: var(--md-sys-color-primary-container);
   border: 1px solid var(--md-sys-color-outline-variant);
   border-radius: var(--radius);
+  box-shadow: var(--shadow);
 }
 
 .bulk-count {

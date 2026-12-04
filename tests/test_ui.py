@@ -492,6 +492,115 @@ def test_bulk_toolbar_select_all_and_destination_dialog_markup(
     assert 'data-destination-playlist-id="p1"' not in dialog
 
 
+def test_bulk_toolbar_is_sticky_within_the_playlist_panel(
+    app: Flask,
+    client: FlaskClient,
+) -> None:
+    """Issue #22: ticked rows keep the bulk actions pinned over the playlist."""
+    _seed_playlists(app, [("p1", "One"), ("p2", "Two")])
+    _seed_playlist_videos(
+        app,
+        "p1",
+        [{"id": f"v{index}", "title": f"Video {index}", "position": index} for index in range(3)],
+    )
+
+    html = client.get("/playlists/p1").get_data(as_text=True)
+
+    # The bar starts hidden when nothing is selected and stays inside the panel,
+    # ahead of the table so its sticky containing block ends with the panel.
+    panel = html[html.index('<section class="playlist-panel"') :]
+    panel = panel[: panel.index("</section>")]
+    toolbar = re.search(r'<div id="bulk-toolbar"[^>]*>', panel)
+    assert toolbar is not None, "the playlist panel has no bulk toolbar"
+    assert re.search(r"\bhidden\b", toolbar.group(0)), (
+        "the bulk toolbar must stay hidden until a row is ticked"
+    )
+    assert toolbar.start() < panel.index('class="table-scroll"'), (
+        "the bulk toolbar must precede the table so sticky stays scoped to the panel"
+    )
+
+    # The count, all three actions and the destination dialog are unchanged.
+    assert 'id="bulk-count"' in panel
+    for action in ("copy", "move", "remove"):
+        assert f'data-bulk-action="{action}"' in panel
+    assert 'id="bulk-destination-dialog"' in html
+    assert 'data-destination-playlist-id="p2"' in html
+
+    css = client.get("/static/css/app.css").get_data(as_text=True)
+    rules = _css_rules(css)
+
+    def toolbar_declaration(name: str) -> str:
+        return _css_declaration(rules, ".bulk-toolbar", name)
+
+    position = toolbar_declaration("position")
+    assert position == "sticky", (
+        f"the bulk toolbar is not sticky ({position!r}), so it scrolls out of view with the rows"
+    )
+    top = toolbar_declaration("top")
+    assert top == "0.5rem", (
+        f"the pinned bulk toolbar must leave a 0.5rem gap at the top, got {top!r}"
+    )
+
+    # Above the table but below the fixed app error banner. Read the banner's
+    # own z-index rather than hardcoding it here, so moving the banner keeps
+    # the stacking contract under test.
+    banner_z_index = _css_declaration(rules, ".app-error-banner", "z-index")
+    assert re.fullmatch(r"-?\d+", banner_z_index), (
+        "app.css has no numeric z-index for .app-error-banner, so the bulk "
+        f"toolbar stacking order cannot be checked (got {banner_z_index!r})"
+    )
+    z_index = toolbar_declaration("z-index")
+    assert re.fullmatch(r"\d+", z_index), (
+        f"the pinned bulk toolbar needs a numeric z-index, got {z_index!r}"
+    )
+    assert 1 <= int(z_index) < int(banner_z_index), (
+        "the pinned bulk toolbar needs a z-index above the table and below "
+        f".app-error-banner ({banner_z_index}), got {z_index!r}"
+    )
+
+    # A scroll container on either ancestor would trap the sticky bar, so the
+    # panel and the main column must stay free of overflow scrolling.
+    for selector in (".playlist-panel", ".main-content"):
+        for property_name in ("overflow", "overflow-x", "overflow-y"):
+            value = _css_declaration(rules, selector, property_name).lower()
+            if not value:
+                continue
+            scrolling = [
+                token
+                for token in re.split(r"[\s,]+", value)
+                if token and token not in {"visible", "clip"}
+            ]
+            assert not scrolling, (
+                f"{selector} sets {property_name}: {value!r}, which creates a scroll "
+                "container and breaks position: sticky on #bulk-toolbar"
+            )
+
+    # An opaque theme surface plus border and shadow so rows cannot show through.
+    background = toolbar_declaration("background-color") or toolbar_declaration("background")
+    assert "var(--" in background, (
+        f"the pinned bulk toolbar background is not a theme token: {background!r}"
+    )
+    for theme in ("light", "dark"):
+        tokens = _theme_tokens(rules, theme)
+        resolved_background = _substitute_tokens(tokens, background)
+        color = _parse_css_color_rgba(resolved_background)
+        assert color is not None, (
+            f"{theme}: the bulk toolbar background is not a solid color: {background!r}"
+        )
+        assert color[3] == 1.0, (
+            f"{theme}: the bulk toolbar background is translucent "
+            f"(alpha {color[3]:g}), so table rows show through: {resolved_background!r}"
+        )
+    border = toolbar_declaration("border") or toolbar_declaration("border-color")
+    assert border and "var(--" in border, (
+        f"the pinned bulk toolbar needs a themed border, got {border!r}"
+    )
+    shadow = toolbar_declaration("box-shadow")
+    assert shadow and shadow != "none", (
+        "the pinned bulk toolbar needs a shadow so rows scrolling under it are hidden"
+    )
+
+
 def test_empty_playlist_renders_an_empty_state(app: Flask, client: FlaskClient) -> None:
     _seed_playlists(app, [("p1", "Empty")])
 
@@ -1447,27 +1556,49 @@ def _substitute_tokens(tokens: dict[str, str], value: str, depth: int = 0) -> st
     return _resolve_var([], value, depth=depth, tokens=tokens)
 
 
-def _parse_css_color(value: str) -> tuple[float, float, float] | None:
+def _parse_css_color_rgba(value: str) -> tuple[float, float, float, float] | None:
+    """Parse a hex or rgb/rgba colour, keeping its alpha so it cannot be lost."""
     value = value.strip().lower()
-    hex_match = re.fullmatch(r"#([0-9a-f]{3}|[0-9a-f]{6})", value)
+    hex_match = re.fullmatch(r"#([0-9a-f]{3,8})", value)
     if hex_match:
         digits = hex_match.group(1)
-        if len(digits) == 3:
+        if len(digits) in {3, 4}:
             digits = "".join(char * 2 for char in digits)
-        return tuple(int(digits[index : index + 2], 16) / 255 for index in (0, 2, 4))
+        if len(digits) not in {6, 8}:
+            return None
+        channels = [int(digits[index : index + 2], 16) / 255 for index in range(0, len(digits), 2)]
+        if len(channels) == 3:
+            channels.append(1.0)
+        return channels[0], channels[1], channels[2], channels[3]
     rgb_match = re.fullmatch(
-        r"rgba?\(\s*([\d.]+%?)[\s,]+([\d.]+%?)[\s,]+([\d.]+%?)(?:[\s,/]+[\d.]+%?)?\s*\)",
+        r"rgba?\(\s*([\d.]+%?)[\s,]+([\d.]+%?)[\s,]+([\d.]+%?)"
+        r"(?:[\s,/]+([\d.]+%?))?\s*\)",
         value,
     )
     if not rgb_match:
         return None
     channels: list[float] = []
-    for channel in rgb_match.groups():
+    for channel in rgb_match.groups()[:3]:
         if channel.endswith("%"):
             channels.append(float(channel[:-1]) / 100)
         else:
             channels.append(float(channel) / 255)
-    return channels[0], channels[1], channels[2]
+    alpha = rgb_match.group(4)
+    if alpha is None:
+        channels.append(1.0)
+    elif alpha.endswith("%"):
+        channels.append(float(alpha[:-1]) / 100)
+    else:
+        channels.append(float(alpha))
+    return channels[0], channels[1], channels[2], channels[3]
+
+
+def _parse_css_color(value: str) -> tuple[float, float, float] | None:
+    """Parse an opaque colour; translucent colours are not solid and return None."""
+    color = _parse_css_color_rgba(value)
+    if color is None or color[3] != 1.0:
+        return None
+    return color[:3]
 
 
 def _relative_luminance(color: tuple[float, float, float]) -> float:
