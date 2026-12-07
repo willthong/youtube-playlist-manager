@@ -7,7 +7,7 @@
   <div class="playlist-panel-header">
     <h2 id="playlist-contents-title">Playlist contents</h2>
     <p class="drag-hint">
-      Drag a row to reorder. Drag to a playlist to copy · hold Shift to move.
+      Drag the ⠿ handle to reorder. Drag a row to a playlist to move it.
     </p>
   </div>
 
@@ -40,12 +40,17 @@
               aria-label="Select all videos"
             >
           </th>
+          <th scope="col" class="col-thumb">Thumb</th>
           <th scope="col">Title</th>
           <th scope="col">Channel</th>
           <th scope="col">Duration</th>
-          <th scope="col">Status</th>
           <th scope="col">Note</th>
-          <th scope="col">Actions</th>
+          <th scope="col" class="col-actions">
+            <span class="visually-hidden">Actions</span>
+          </th>
+          <th scope="col" class="col-drag">
+            <span class="visually-hidden">Reorder</span>
+          </th>
         </tr>
       </thead>
       <tbody>
@@ -67,29 +72,41 @@
               aria-label="Select {{ video.title or 'Untitled video' }}"
             >
           </td>
-          <td class="video-title">{{ video.title or 'Untitled video' }}</td>
-          <td class="video-channel">{{ video.channel or '' }}</td>
-          <td class="video-duration">{{ video.duration | duration }}</td>
-          <td>
-            <span
-              class="status-badge status-{{ video.status }}"
-              data-status="{{ video.status }}"
-            >{{ video.status }}</span>
+          <td class="col-thumb">{% include "_video_thumb.html" %}</td>
+          <td class="video-title">{% include "_video_title.html" %}</td>
+          <td class="video-channel" data-label="Channel">{{ video.channel or '' }}</td>
+          <td class="video-duration" data-label="Duration">
+            {{ video.duration | duration }}
           </td>
-          <td class="video-note">{% include "_note_input.html" %}</td>
+          <td class="video-note" data-label="Note">{% include "_note_input.html" %}</td>
           <td class="video-actions">
             <button
               type="button"
-              class="row-action"
+              class="icon-action"
               data-row-action="remove"
               data-video-id="{{ video.id }}"
-            >Remove</button>
+              aria-label="Remove {{ video.title or 'Untitled video' }} from playlist"
+              title="Remove from playlist"
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                <path d="M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12ZM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4Z"/>
+              </svg>
+            </button>
+          </td>
+          <td class="col-drag">
+            <button
+              type="button"
+              class="drag-handle"
+              draggable="false"
+              aria-label="Reorder {{ video.title or 'Untitled video' }}"
+              title="Drag to reorder"
+            >⠿</button>
           </td>
         </tr>
         {% endfor %}
         {% if not videos %}
         <tr id="playlist-empty-row">
-          <td colspan="7">
+          <td colspan="8">
             No videos in this playlist yet. This playlist is empty — drag a video
             here from another playlist or press <strong>Sync now</strong>.
           </td>

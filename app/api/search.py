@@ -45,6 +45,8 @@ class SearchVideoSchema(Schema):
     channel = fields.String(allow_none=True)
     duration = fields.Integer(allow_none=True)
     status = fields.String(required=True)
+    thumbnail_url = fields.String(allow_none=True)
+    watch_url = fields.String(required=True)
     note = fields.String(allow_none=True)
     note_updated_at = fields.String(allow_none=True)
     playlist_ids = fields.List(fields.String(), required=True)

@@ -11,6 +11,7 @@ from __future__ import annotations
 import sqlite3
 from typing import Any
 
+from app.media import attach_media_urls
 from app.notes import attach_notes
 
 #: Playlist columns mirrored from the YouTube resource.
@@ -81,7 +82,7 @@ def list_playlist_videos(
         """,
         (playlist_id,),
     )
-    return attach_notes(conn, [dict(row) for row in rows])
+    return attach_media_urls(attach_notes(conn, [dict(row) for row in rows]))
 
 
 def list_orphaned_videos(conn: sqlite3.Connection) -> list[dict[str, Any]]:
@@ -109,7 +110,7 @@ def list_orphaned_videos(conn: sqlite3.Connection) -> list[dict[str, Any]]:
         ORDER BY v.status = 'unavailable' DESC, v.title COLLATE NOCASE, v.id
         """
     ).fetchall()
-    videos = attach_notes(conn, [dict(row) for row in rows])
+    videos = attach_media_urls(attach_notes(conn, [dict(row) for row in rows]))
     memberships = playlist_memberships_by_video(conn, [video["id"] for video in videos])
     return [{**video, "playlists": memberships.get(video["id"], [])} for video in videos]
 

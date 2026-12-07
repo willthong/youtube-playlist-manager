@@ -29,10 +29,10 @@
       >
         <thead>
           <tr>
+            <th scope="col" class="col-thumb">Thumb</th>
             <th scope="col">Title</th>
             <th scope="col">Channel</th>
             <th scope="col">Duration</th>
-            <th scope="col">Status</th>
             <th scope="col">Note</th>
             <th scope="col">Playlists</th>
           </tr>
@@ -43,19 +43,16 @@
             class="video-row{% if video.status == 'unavailable' %} is-unavailable{% endif %}"
             data-video-id="{{ video.id }}"
           >
-            <td class="video-title">{{ video.title or 'Untitled video' }}</td>
-            <td class="video-channel">{{ video.channel or '' }}</td>
-            <td class="video-duration">{{ video.duration | duration }}</td>
-            <td>
-              <span
-                class="status-badge status-{{ video.status }}"
-                data-status="{{ video.status }}"
-              >{{ video.status }}</span>
+            <td class="col-thumb">{% include "_video_thumb.html" %}</td>
+            <td class="video-title">{% include "_video_title.html" %}</td>
+            <td class="video-channel" data-label="Channel">{{ video.channel or '' }}</td>
+            <td class="video-duration" data-label="Duration">
+              {{ video.duration | duration }}
             </td>
-            <td class="video-note">
+            <td class="video-note" data-label="Note">
               {% include "_note_input.html" %}
             </td>
-            <td class="video-memberships">
+            <td class="video-memberships" data-label="Playlists">
               {% if video.playlists %}
                 {% for membership in video.playlists %}<a
                   class="membership-link"

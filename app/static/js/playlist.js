@@ -30,6 +30,7 @@ function initPlaylistTable(table) {
   const destinationCancel = document.getElementById("bulk-destination-cancel");
 
   let dragState = null;
+  let pointerDrag = null;
   let pendingBulkAction = null;
   let bulkBusy = false;
   let reorderBusy = false;
@@ -54,7 +55,7 @@ function initPlaylistTable(table) {
     const row = document.createElement("tr");
     row.id = "playlist-empty-row";
     const cell = document.createElement("td");
-    cell.colSpan = 7;
+    cell.colSpan = 8;
     cell.textContent =
       "No videos in this playlist yet. This playlist is empty — drag a video here or press Sync now.";
     row.append(cell);
@@ -104,6 +105,16 @@ function initPlaylistTable(table) {
     updateSelection();
   }
 
+  function restoreOrder(originalOrder) {
+    const anchor = emptyRow || null;
+    originalOrder
+      .filter((row) => row.isConnected)
+      .forEach((row) => tbody.insertBefore(row, anchor));
+    renumberRows();
+    updateEmptyState();
+    updateSelection();
+  }
+
   function clearDropTargets() {
     document.querySelectorAll(".is-drop-target").forEach((element) => {
       element.classList.remove("is-drop-target");
@@ -117,10 +128,75 @@ function initPlaylistTable(table) {
     });
   }
 
+  function markDropTarget(link) {
+    clearDropTargets();
+    clearDropIndicators();
+    link.classList.add("is-drop-target");
+    link.dataset.dropEffect = "Move";
+  }
+
   function setBulkButtonsDisabled(disabled) {
     toolbar?.querySelectorAll("button").forEach((button) => {
       button.disabled = disabled;
     });
+  }
+
+  function moveRowDom(source, targetPosition) {
+    const withoutSource = rows().filter((row) => row !== source);
+    withoutSource.splice(targetPosition, 0, source);
+    const anchor = emptyRow || null;
+    withoutSource.forEach((row) => tbody.insertBefore(row, anchor));
+    renumberRows();
+    updateEmptyState();
+  }
+
+  async function persistReorder(source, targetPosition, originalOrder) {
+    if (reorderBusy) return;
+    reorderBusy = true;
+    try {
+      await apiFetch(
+        `/api/playlists/${encode(playlistId)}/videos/${encode(source.dataset.videoId)}`,
+        { method: "PATCH", body: JSON.stringify({ position: targetPosition }) },
+      );
+      showSnackbar(`Moved to position ${targetPosition + 1}.`);
+    } catch (error) {
+      restoreOrder(originalOrder);
+      showError(error);
+    } finally {
+      reorderBusy = false;
+    }
+  }
+
+  async function moveRowToPlaylist(row, targetPlaylistId, originalOrder = null) {
+    const videoId = row.dataset.videoId;
+    try {
+      await apiFetch(`/api/videos/${encode(videoId)}/move`, {
+        method: "POST",
+        body: JSON.stringify({
+          from_playlist_id: playlistId,
+          to_playlist_id: targetPlaylistId,
+        }),
+      });
+      if (originalOrder) {
+        removeRow(row);
+        const anchor = emptyRow || null;
+        originalOrder
+          .filter((candidate) => candidate !== row && candidate.isConnected)
+          .forEach((candidate) => tbody.insertBefore(candidate, anchor));
+        renumberRows();
+        updateEmptyState();
+        updateSelection();
+      } else {
+        removeRow(row);
+      }
+      updateSidebarCount(playlistId, -1);
+      updateSidebarCount(targetPlaylistId, 1);
+      showSnackbar("Moved to playlist.");
+      return true;
+    } catch (error) {
+      showError(error);
+      return false;
+    }
   }
 
   // -- selection ----------------------------------------------------------
@@ -136,10 +212,9 @@ function initPlaylistTable(table) {
     updateSelection();
   });
 
-  // -- reorder within the table ------------------------------------------
+  // -- native mouse drag: reorder or move to a sidebar playlist ----------
   tbody.addEventListener("dragstart", (event) => {
-    // Selecting text inside a note must not start a row reorder.
-    if (event.target.closest("[data-note-input]")) {
+    if (event.target.closest("[data-note-input], .drag-handle, input, button, a")) {
       event.preventDefault();
       return;
     }
@@ -153,7 +228,7 @@ function initPlaylistTable(table) {
     };
     row.classList.add("is-dragging");
     if (event.dataTransfer) {
-      event.dataTransfer.effectAllowed = "copyMove";
+      event.dataTransfer.effectAllowed = "move";
       event.dataTransfer.setData("text/plain", row.dataset.videoId || "");
       event.dataTransfer.setData(
         "application/x-playlist-video",
@@ -186,7 +261,7 @@ function initPlaylistTable(table) {
     dragState.dropReference = { row, after };
   });
 
-  tbody.addEventListener("drop", async (event) => {
+  tbody.addEventListener("drop", (event) => {
     if (!dragState || dragState.playlistId !== playlistId) return;
     const reference = dragState.dropReference;
     if (!reference) return;
@@ -204,32 +279,11 @@ function initPlaylistTable(table) {
     const currentPosition = allRows.indexOf(source);
     if (targetPosition === currentPosition || reorderBusy) return;
 
-    withoutSource.splice(targetPosition, 0, source);
-    const anchor = emptyRow || null;
-    withoutSource.forEach((row) => tbody.insertBefore(row, anchor));
-    renumberRows();
-    updateEmptyState();
-
-    reorderBusy = true;
-    try {
-      await apiFetch(
-        `/api/playlists/${encode(playlistId)}/videos/${encode(source.dataset.videoId)}`,
-        { method: "PATCH", body: JSON.stringify({ position: targetPosition }) },
-      );
-      showSnackbar(`Moved to position ${targetPosition + 1}.`);
-    } catch (error) {
-      originalOrder
-        .filter((row) => row.isConnected)
-        .forEach((row) => tbody.insertBefore(row, anchor));
-      renumberRows();
-      updateEmptyState();
-      showError(error);
-    } finally {
-      reorderBusy = false;
-    }
+    moveRowDom(source, targetPosition);
+    void persistReorder(source, targetPosition, originalOrder);
   });
 
-  // -- drag onto a sidebar playlist --------------------------------------
+  // -- sidebar playlist is a move target (no copy modifier) --------------
   document.querySelectorAll('[data-drop-target="playlist"]').forEach((link) => {
     link.addEventListener("dragover", (event) => {
       if (!dragState) return;
@@ -241,12 +295,8 @@ function initPlaylistTable(table) {
         return;
       }
       event.preventDefault();
-      const effect = event.shiftKey ? "move" : "copy";
-      if (event.dataTransfer) event.dataTransfer.dropEffect = effect;
-      clearDropTargets();
-      clearDropIndicators();
-      link.classList.add("is-drop-target");
-      link.dataset.dropEffect = effect;
+      if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
+      markDropTarget(link);
     });
 
     link.addEventListener("dragleave", (event) => {
@@ -255,43 +305,189 @@ function initPlaylistTable(table) {
       link.removeAttribute("data-drop-effect");
     });
 
-    link.addEventListener("drop", async (event) => {
+    link.addEventListener("drop", (event) => {
       event.preventDefault();
       event.stopPropagation();
       const state = dragState;
       const targetPlaylistId = link.dataset.playlistId;
-      const move = event.shiftKey;
       clearDropTargets();
       clearDropIndicators();
       if (!state || !targetPlaylistId || targetPlaylistId === playlistId) return;
-
-      const videoId = state.row.dataset.videoId;
-      try {
-        if (move) {
-          await apiFetch(`/api/videos/${encode(videoId)}/move`, {
-            method: "POST",
-            body: JSON.stringify({
-              from_playlist_id: playlistId,
-              to_playlist_id: targetPlaylistId,
-            }),
-          });
-          removeRow(state.row);
-          updateSidebarCount(playlistId, -1);
-          updateSidebarCount(targetPlaylistId, 1);
-          showSnackbar("Moved to playlist.");
-        } else {
-          await apiFetch(`/api/videos/${encode(videoId)}/copy`, {
-            method: "POST",
-            body: JSON.stringify({ to_playlist_id: targetPlaylistId }),
-          });
-          updateSidebarCount(targetPlaylistId, 1);
-          showSnackbar("Copied to playlist.");
-        }
-      } catch (error) {
-        showError(error);
-      }
+      void moveRowToPlaylist(state.row, targetPlaylistId);
     });
   });
+
+  // -- touch/mouse pointer drag from the handle --------------------------
+  function createDragGhost(row) {
+    const ghost = document.createElement("div");
+    ghost.className = "drag-ghost";
+
+    const thumb = document.createElement("span");
+    thumb.className = "drag-ghost-thumb";
+    const sourceImage = row.querySelector(".video-thumb img");
+    if (sourceImage) {
+      const image = sourceImage.cloneNode();
+      image.removeAttribute("loading");
+      thumb.append(image);
+    }
+
+    const title = document.createElement("span");
+    title.className = "drag-ghost-title";
+    title.textContent = row.querySelector(".video-title-link")?.textContent?.trim() || "Video";
+
+    const destination = document.createElement("span");
+    destination.className = "drag-ghost-destination";
+    destination.hidden = true;
+
+    ghost.append(thumb, title, destination);
+    return ghost;
+  }
+
+  function setGhostDestination(ghost, destination) {
+    const label = ghost.querySelector(".drag-ghost-destination");
+    if (!label) return;
+    label.hidden = !destination;
+    if (destination) label.textContent = destination;
+    ghost.classList.toggle("is-over-destination", Boolean(destination));
+  }
+
+  function autoScroll(y) {
+    if (y < 90) window.scrollBy(0, -14);
+    else if (y > window.innerHeight - 90) window.scrollBy(0, 14);
+  }
+
+  function onPointerMove(event) {
+    if (!pointerDrag || event.pointerId !== pointerDrag.pointerId) return;
+    event.preventDefault();
+
+    const { row, ghost } = pointerDrag;
+    const y = event.clientY;
+    ghost.style.top = `${y - pointerDrag.offsetY}px`;
+
+    const link = document
+      .elementFromPoint(event.clientX, event.clientY)
+      ?.closest('[data-drop-target="playlist"]');
+    const targetPlaylistId = link?.dataset.playlistId;
+
+    if (targetPlaylistId && targetPlaylistId !== playlistId) {
+      pointerDrag.dropPlaylistId = targetPlaylistId;
+      markDropTarget(link);
+      const title = link.querySelector(".playlist-title")?.textContent?.trim() || "playlist";
+      setGhostDestination(ghost, `Move to ${title}`);
+      autoScroll(y);
+      return;
+    }
+
+    pointerDrag.dropPlaylistId = null;
+    clearDropTargets();
+    setGhostDestination(ghost, "");
+
+    const candidates = rows().filter((candidate) => candidate !== row);
+    const under = document
+      .elementFromPoint(event.clientX, event.clientY)
+      ?.closest("tr[data-video-id]");
+    let target = under && candidates.includes(under) ? under : null;
+
+    if (!target) {
+      target = candidates.find((candidate) => {
+        const rect = candidate.getBoundingClientRect();
+        return y >= rect.top && y <= rect.bottom;
+      });
+    }
+
+    if (target) {
+      const rect = target.getBoundingClientRect();
+      const after = y > rect.top + rect.height / 2;
+      target.parentElement.insertBefore(row, after ? target.nextSibling : target);
+      pointerDrag.moved = true;
+      renumberRows();
+      updateEmptyState();
+    }
+
+    autoScroll(y);
+  }
+
+  async function endPointer(event) {
+    if (!pointerDrag) return;
+    if (event && event.pointerId !== pointerDrag.pointerId) return;
+
+    const { row, ghost, handle, pointerId, moved, dropPlaylistId, originalOrder } = pointerDrag;
+    try {
+      handle.releasePointerCapture(pointerId);
+    } catch (error) {
+      // Pointer capture is best-effort.
+    }
+    ghost.remove();
+    row.classList.remove("is-dragging");
+    document.body.classList.remove("is-reordering");
+    clearDropTargets();
+    window.removeEventListener("pointermove", onPointerMove);
+    window.removeEventListener("pointerup", endPointer);
+    window.removeEventListener("pointercancel", endPointer);
+    pointerDrag = null;
+
+    if (dropPlaylistId) {
+      const movedToPlaylist = await moveRowToPlaylist(row, dropPlaylistId, originalOrder);
+      if (!movedToPlaylist) restoreOrder(originalOrder);
+      return;
+    }
+
+    if (!moved) return;
+    const targetPosition = rows().indexOf(row);
+    if (targetPosition === originalOrder.indexOf(row)) return;
+    await persistReorder(row, targetPosition, originalOrder);
+  }
+
+  tbody.addEventListener("pointerdown", (event) => {
+    const handle = event.target.closest(".drag-handle");
+    if (!handle) return;
+    const row = handle.closest("tr[data-video-id]");
+    if (!row) return;
+    if (event.pointerType === "mouse" && event.button !== 0) return;
+
+    event.preventDefault();
+    event.stopPropagation();
+
+    const rect = row.getBoundingClientRect();
+    const ghost = createDragGhost(row);
+    ghost.style.width = `${Math.min(rect.width, 440)}px`;
+    ghost.style.left = `${rect.left}px`;
+    ghost.style.top = `${rect.top}px`;
+    document.body.append(ghost);
+
+    pointerDrag = {
+      row,
+      handle,
+      pointerId: event.pointerId,
+      offsetY: event.clientY - rect.top,
+      originalOrder: rows(),
+      moved: false,
+      dropPlaylistId: null,
+      ghost,
+    };
+
+    try {
+      handle.setPointerCapture(event.pointerId);
+    } catch (error) {
+      // Pointer capture is best-effort.
+    }
+
+    row.classList.add("is-dragging");
+    document.body.classList.add("is-reordering");
+    window.addEventListener("pointermove", onPointerMove, { passive: false });
+    window.addEventListener("pointerup", endPointer);
+    window.addEventListener("pointercancel", endPointer);
+  });
+
+  // Keep mobile browsers from turning the gesture into a page scroll.
+  document.addEventListener(
+    "touchmove",
+    (event) => {
+      if (!pointerDrag) return;
+      event.preventDefault();
+    },
+    { passive: false },
+  );
 
   // -- bulk actions -------------------------------------------------------
   toolbar?.querySelectorAll("[data-bulk-action]").forEach((button) => {

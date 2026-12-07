@@ -1,0 +1,7 @@
+<a
+  class="video-title-link"
+  href="{{ video.watch_url }}"
+  target="_blank"
+  rel="noopener noreferrer"
+  draggable="false"
+>{% if video.status == 'unavailable' %}<span class="deleted-prefix">[Deleted]</span> {% endif %}{{ video.title or 'Untitled video' }}</a>
