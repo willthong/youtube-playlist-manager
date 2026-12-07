@@ -40,6 +40,7 @@ function cell(className, text) {
 function buildNoteCell(video) {
   const noteCell = document.createElement("td");
   noteCell.className = "video-note";
+  noteCell.dataset.label = "Note";
 
   const field = document.createElement("textarea");
   field.className = "note-input";
@@ -65,6 +66,7 @@ function buildNoteCell(video) {
 function buildMembershipCell(video, titles) {
   const membershipCell = document.createElement("td");
   membershipCell.className = "video-memberships";
+  membershipCell.dataset.label = "Playlists";
   const playlistIds = video.playlist_ids || [];
 
   if (playlistIds.length === 0) {
@@ -87,24 +89,66 @@ function buildMembershipCell(video, titles) {
   return membershipCell;
 }
 
+function buildThumbCell(video) {
+  const thumbCell = document.createElement("td");
+  thumbCell.className = "col-thumb";
+
+  const link = document.createElement("a");
+  link.className = "video-thumb-link";
+  link.href = video.watch_url;
+  link.target = "_blank";
+  link.rel = "noopener noreferrer";
+  link.tabIndex = -1;
+  link.setAttribute("aria-hidden", "true");
+  link.draggable = false;
+
+  const frame = document.createElement("span");
+  frame.className = "video-thumb";
+  const image = document.createElement("img");
+  image.src = video.thumbnail_url;
+  image.alt = "";
+  image.loading = "lazy";
+  image.decoding = "async";
+  image.draggable = false;
+  frame.append(image);
+  link.append(frame);
+  thumbCell.append(link);
+  return thumbCell;
+}
+
+function buildTitleCell(video) {
+  const titleCell = document.createElement("td");
+  titleCell.className = "video-title";
+
+  const link = document.createElement("a");
+  link.className = "video-title-link";
+  link.href = video.watch_url;
+  link.target = "_blank";
+  link.rel = "noopener noreferrer";
+  link.draggable = false;
+
+  if (video.status === "unavailable") {
+    const prefix = document.createElement("span");
+    prefix.className = "deleted-prefix";
+    prefix.textContent = "[Deleted]";
+    link.append(prefix, document.createTextNode(" "));
+  }
+  link.append(document.createTextNode(video.title || "Untitled video"));
+  titleCell.append(link);
+  return titleCell;
+}
+
 function buildRow(video, titles) {
   const row = document.createElement("tr");
   row.className = "video-row";
   if (video.status === "unavailable") row.classList.add("is-unavailable");
   row.dataset.videoId = video.id;
 
-  const statusCell = document.createElement("td");
-  const badge = document.createElement("span");
-  badge.className = `status-badge status-${video.status}`;
-  badge.dataset.status = video.status;
-  badge.textContent = video.status;
-  statusCell.append(badge);
-
   row.append(
-    cell("video-title", video.title || "Untitled video"),
+    buildThumbCell(video),
+    buildTitleCell(video),
     cell("video-channel", video.channel || ""),
     cell("video-duration", formatDuration(video.duration)),
-    statusCell,
     buildNoteCell(video),
     buildMembershipCell(video, titles),
   );
@@ -122,9 +166,10 @@ function buildTable(videos) {
 
   const head = document.createElement("thead");
   const headRow = document.createElement("tr");
-  for (const heading of ["Title", "Channel", "Duration", "Status", "Note", "Playlists"]) {
+  for (const heading of ["Thumb", "Title", "Channel", "Duration", "Note", "Playlists"]) {
     const th = document.createElement("th");
     th.scope = "col";
+    if (heading === "Thumb") th.className = "col-thumb";
     th.textContent = heading;
     headRow.append(th);
   }

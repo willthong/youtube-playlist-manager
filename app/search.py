@@ -25,6 +25,7 @@ import sqlite3
 from collections.abc import Iterable
 from typing import Any
 
+from app.media import attach_media_urls
 from app.notes import attach_notes
 
 #: Largest page a caller may request; ``None`` means every match.
@@ -68,8 +69,8 @@ def search_videos(
 
     The payload is ``{"count": <total matches>, "videos": [...]}``. Every video
     carries ``id``, ``title``, ``channel``, ``duration``, ``status``,
-    ``playlist_ids`` plus the ``note``/``note_updated_at`` fields added by
-    :func:`app.notes.attach_notes`.
+    ``thumbnail_url``, ``watch_url``, ``playlist_ids`` plus the
+    ``note``/``note_updated_at`` fields added by :func:`app.notes.attach_notes`.
     """
     if status is not None and status not in STATUSES:
         raise ValueError(f"status must be one of {', '.join(STATUSES)}")
@@ -86,7 +87,7 @@ def search_videos(
 
     rows = conn.execute(
         f"""
-        SELECT v.id, v.title, v.channel, v.duration, v.status
+        SELECT v.id, v.title, v.channel, v.duration, v.status, v.thumbnail_url
         {from_sql}
         ORDER BY v.title COLLATE NOCASE, v.id
         LIMIT ? OFFSET ?
@@ -99,7 +100,7 @@ def search_videos(
     with_memberships = [
         {**video, "playlist_ids": memberships.get(video["id"], [])} for video in videos
     ]
-    return {"count": count, "videos": attach_notes(conn, with_memberships)}
+    return {"count": count, "videos": attach_media_urls(attach_notes(conn, with_memberships))}
 
 
 def _where(

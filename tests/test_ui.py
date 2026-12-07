@@ -363,7 +363,7 @@ def test_server_rendered_html_escapes_malicious_playlist_titles_and_notes(
     assert "&lt;img" in rendered
 
 
-def test_playlist_page_renders_ordered_rows_with_all_columns(
+def test_playlist_page_renders_ordered_rows_with_media_and_controls(
     app: Flask,
     client: FlaskClient,
 ) -> None:
@@ -410,8 +410,34 @@ def test_playlist_page_renders_ordered_rows_with_all_columns(
         assert 'data-playlist-id="p1"' in tag
         assert 'draggable="true"' in tag
 
-    for heading in ("Title", "Channel", "Duration", "Status", "Note", "Actions"):
+    # Status and the visible Actions header are gone. The header still exposes
+    # accessible names for the icon-only controls.
+    for heading in ("Thumb", "Title", "Channel", "Duration", "Note"):
         assert heading in html
+    assert "Status" not in html
+    assert '<th scope="col">Actions</th>' not in html
+    assert '<span class="visually-hidden">Actions</span>' in html
+
+    # Thumbnails fall back to YouTube's predictable URL when the database has
+    # no stored thumbnail, and titles link to the watch page.
+    assert 'class="video-thumb"' in html
+    assert "https://i.ytimg.com/vi/v1/mqdefault.jpg" in html
+    assert 'class="video-title-link"' in html
+    assert "https://www.youtube.com/watch?v=v1" in html
+    assert 'target="_blank"' in html
+    assert 'rel="noopener noreferrer"' in html
+
+    # Unavailable videos are labelled in the title instead of a status column.
+    assert '<span class="deleted-prefix">[Deleted]</span>' in html
+    assert "status-badge" not in html
+    assert "status-unavailable" not in html
+
+    # Delete is an icon-only control, and the reorder handle sits to its right.
+    first_row = html[html.index('data-video-id="v1"') : html.index('data-video-id="v2"')]
+    assert 'class="icon-action"' in first_row
+    assert ">Remove</button>" not in html
+    assert first_row.index('data-row-action="remove"') < first_row.index('class="drag-handle"')
+
     assert "First video" in html
     assert "First Channel" in html
     assert "1:02:03" in html
@@ -419,10 +445,6 @@ def test_playlist_page_renders_ordered_rows_with_all_columns(
     assert "1:05" in html
     assert "A first note" in html
     assert "A second note" in html
-    assert "status-available" in html
-    assert "status-unavailable" in html
-    assert ">available<" in html
-    assert ">unavailable<" in html
 
 
 def test_index_renders_the_first_playlists_rows(app: Flask, client: FlaskClient) -> None:
@@ -445,7 +467,7 @@ def test_index_renders_the_first_playlists_rows(app: Flask, client: FlaskClient)
     assert "Second" not in html
 
 
-def test_sidebar_links_are_drop_targets_and_copy_move_hint_is_visible(
+def test_sidebar_links_are_move_targets_and_the_hint_says_so(
     app: Flask,
     client: FlaskClient,
 ) -> None:
@@ -458,8 +480,9 @@ def test_sidebar_links_are_drop_targets_and_copy_move_hint_is_visible(
         assert 'data-drop-target="playlist"' in tags[playlist_id]
         assert f'data-playlist-id="{playlist_id}"' in tags[playlist_id]
     assert 'data-playlist-id="p1"' in html
-    assert "Drag to a playlist to copy" in html
-    assert "hold Shift to move" in html
+    assert "Drag the ⠿ handle to reorder" in html
+    assert "Drag a row to a playlist to move it" in html
+    assert "hold Shift to move" not in html
 
 
 def test_bulk_toolbar_select_all_and_destination_dialog_markup(
@@ -653,6 +676,79 @@ def test_playlist_js_module_is_referenced_and_served(app: Flask, client: FlaskCl
     served = client.get("/static/js/playlist.js")
     assert served.status_code == 200
     assert "javascript" in served.content_type
+
+
+def test_search_and_orphaned_rows_show_thumbnails_links_and_deleted_prefix(
+    app: Flask,
+    client: FlaskClient,
+) -> None:
+    _seed_search_library(app)
+
+    search = client.get("/search").get_data(as_text=True)
+    assert 'class="video-thumb"' in search
+    assert "https://i.ytimg.com/vi/v1/mqdefault.jpg" in search
+    assert 'class="video-title-link"' in search
+    assert "https://www.youtube.com/watch?v=v1" in search
+    assert '<span class="deleted-prefix">[Deleted]</span>' in search
+    assert "status-badge" not in search
+
+    orphaned = client.get("/orphaned").get_data(as_text=True)
+    assert 'class="video-thumb"' in orphaned
+    assert "https://www.youtube.com/watch?v=v3" in orphaned
+    assert '<span class="deleted-prefix">[Deleted]</span>' in orphaned
+    assert "status-badge" not in orphaned
+
+
+def test_search_js_builds_thumbnails_links_and_deleted_prefix(client: FlaskClient) -> None:
+    source = client.get("/static/js/search.js").get_data(as_text=True)
+
+    for marker in (
+        "video-thumb-link",
+        "video-title-link",
+        "deleted-prefix",
+        "video.watch_url",
+        "video.thumbnail_url",
+    ):
+        assert marker in source
+
+
+def test_playlist_js_supports_pointer_drag_and_move_to_sidebar(client: FlaskClient) -> None:
+    source = client.get("/static/js/playlist.js").get_data(as_text=True)
+
+    for marker in (
+        "pointerdown",
+        "setPointerCapture",
+        "touchmove",
+        'data-drop-target="playlist"',
+        "dropPlaylistId",
+        "drag-ghost",
+        "/move",
+    ):
+        assert marker in source
+    assert "event.shiftKey" not in source
+
+
+def test_video_tables_turn_into_cards_at_narrow_widths(client: FlaskClient) -> None:
+    css = client.get("/static/css/app.css").get_data(as_text=True)
+    media_start = css.index("@media (max-width: 760px)")
+    media = css[media_start:]
+
+    for marker in (
+        "#playlist-table tbody tr",
+        "#search-table tbody tr",
+        "#orphaned-table tbody tr",
+        "grid-template-columns",
+        "#playlist-table .video-actions",
+        "#playlist-table .col-drag",
+    ):
+        assert marker in media
+
+    # The grab handle is the last control, immediately right of delete.
+    assert media.index("#playlist-table .video-actions") < media.index("#playlist-table .col-drag")
+
+    rules = _css_rules(css)
+    assert _css_declaration(rules, ".video-title", "font-weight") == "400"
+    assert _css_declaration(rules, ".drag-handle", "touch-action") == "none"
 
 
 # -- issue #12: inline notes, the "All videos" view and the orphaned view ----
@@ -980,7 +1076,8 @@ def test_search_view_quick_filters_combine(
         as_text=True
     )
     assert _row_ids(unavailable) == ["v3"]
-    assert "status-unavailable" in unavailable
+    assert '<span class="deleted-prefix">[Deleted]</span>' in unavailable
+    assert "status-unavailable" not in unavailable
 
     # A blank or unknown filter value means "no filter" rather than an error.
     unknown = client.get("/search", query_string={"status": "deleted", "has_note": "maybe"})
@@ -1120,8 +1217,10 @@ def test_orphaned_view_lists_unavailable_and_zero_membership_videos(
     assert "Healthy" not in html
     assert fields["v2"]["note"] == "gone note"
     assert fields["v3"]["note"] == "orphan note"
-    assert "status-unavailable" in html
-    assert "status-available" in html
+    assert '<span class="deleted-prefix">[Deleted]</span>' in html
+    assert "Gone video" in html
+    assert "status-unavailable" not in html
+    assert "status-available" not in html
     assert "2 videos" in html
     assert "/static/js/notes.js" in html
 

@@ -177,6 +177,8 @@ def test_results_include_note_and_every_playlist_membership(
     assert video["channel"] == "Nature Channel"
     assert video["duration"] == 3600
     assert video["status"] == "available"
+    assert video["watch_url"] == "https://www.youtube.com/watch?v=v1"
+    assert video["thumbnail_url"] == "https://i.ytimg.com/vi/v1/mqdefault.jpg"
 
 
 def test_video_without_note_still_returns(client: FlaskClient, seeded: Flask) -> None:
