@@ -126,7 +126,9 @@ jobs:
           code=${result%% *}
           location=${result#* }
           test "${code}" = "302"
-          case "${location}" in
+          # The path guard adds a required next query parameter, so compare paths only.
+          path=${location%%\?*}
+          case "${path}" in
             */auth/login) ;;
             *)
               echo "::error::expected a redirect to /auth/login, got ${location}"
