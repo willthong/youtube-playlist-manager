@@ -42,13 +42,19 @@ from __future__ import annotations
 
 import json
 import logging
-import re
 import sqlite3
 from datetime import UTC, datetime
 from typing import Any
 
+from app import playlists as repository
 from app.db import get_db
-from app.youtube_api import PlaylistNotFoundError, YouTubeAPI, build_client
+from app.playlists import AVAILABLE
+from app.youtube_api import (
+    PlaylistNotFoundError,
+    YouTubeAPI,
+    build_client,
+    video_id_from_playlist_item,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -58,8 +64,6 @@ LAST_SYNC_KEY = "last_sync_at"
 #: ``app_state`` key holding a JSON list of the playlists the last sync skipped.
 LAST_SYNC_SKIPS_KEY = "last_sync_skips"
 
-AVAILABLE = "available"
-UNAVAILABLE = "unavailable"
 PRIVATE = "private"
 
 #: Summary counters, all zero before the first change is applied.
@@ -73,23 +77,6 @@ SUMMARY_COUNTERS: tuple[str, ...] = (
     "memberships_added",
     "memberships_updated",
     "memberships_removed",
-)
-
-_VIDEO_FIELDS: tuple[str, ...] = (
-    "title",
-    "channel",
-    "channel_id",
-    "duration",
-    "published_at",
-    "thumbnail_url",
-    "etag",
-)
-
-_PLAYLIST_FIELDS: tuple[str, ...] = ("title", "published_at", "etag")
-
-_DURATION_RE = re.compile(
-    r"P(?:(?P<days>\d+)D)?"
-    r"(?:T(?:(?P<hours>\d+)H)?(?:(?P<minutes>\d+)M)?(?:(?P<seconds>\d+)S)?)?"
 )
 
 
@@ -135,7 +122,7 @@ def sync_all(
         for video_id in sorted(ids_to_fetch):
             metadata = fetched.get(video_id)
             if metadata is None:
-                if _mark_unavailable(connection, video_id, local_videos.get(video_id)):
+                if repository.mark_video_unavailable(connection, video_id):
                     summary["videos_unavailable"] += 1
                 unavailable.add(video_id)
             else:
@@ -242,14 +229,11 @@ def _fetch_items(api: YouTubeAPI, playlist_id: str) -> list[dict[str, Any]]:
     items: list[dict[str, Any]] = []
     seen: set[str] = set()
     for index, raw in enumerate(api.list_playlist_items(playlist_id)):
-        snippet = raw.get("snippet") or {}
-        content = raw.get("contentDetails") or {}
-        resource = snippet.get("resourceId") or {}
-        video_id = content.get("videoId") or snippet.get("videoId") or resource.get("videoId")
+        video_id = video_id_from_playlist_item(raw)
         if not video_id or video_id in seen:
             continue
         seen.add(video_id)
-        position = snippet.get("position")
+        position = (raw.get("snippet") or {}).get("position")
         items.append(
             {
                 "video_id": video_id,
@@ -283,33 +267,10 @@ def _upsert_playlists(
 ) -> None:
     """Insert new playlists and refresh changed metadata on existing ones."""
     for playlist in playlists:
-        row = _playlist_row(playlist)
-        playlist_id = row["id"]
-        if not playlist_id:
-            continue
-
-        existing = connection.execute(
-            "SELECT * FROM playlists WHERE id = ?", (playlist_id,)
-        ).fetchone()
-        if existing is None:
-            connection.execute(
-                "INSERT INTO playlists (id, title, published_at, etag) VALUES (?, ?, ?, ?)",
-                (playlist_id, row["title"], row["published_at"], row["etag"]),
-            )
+        change = repository.upsert_playlist(connection, playlist)
+        if change == "added":
             summary["playlists_added"] += 1
-            continue
-
-        changes = {
-            field: row[field]
-            for field in _PLAYLIST_FIELDS
-            if row[field] is not None and existing[field] != row[field]
-        }
-        if changes:
-            assignments = ", ".join(f"{field} = ?" for field in changes)
-            connection.execute(
-                f"UPDATE playlists SET {assignments} WHERE id = ?",
-                (*changes.values(), playlist_id),
-            )
+        elif change == "updated":
             summary["playlists_updated"] += 1
 
 
@@ -321,12 +282,11 @@ def _delete_missing_playlists(
     """Delete playlists YouTube no longer lists; videos and notes survive."""
     local_ids = {row["id"] for row in connection.execute("SELECT id FROM playlists")}
     for playlist_id in sorted(local_ids - remote_ids):
-        removed = connection.execute(
-            "DELETE FROM playlist_videos WHERE playlist_id = ?", (playlist_id,)
-        ).rowcount
-        connection.execute("DELETE FROM playlists WHERE id = ?", (playlist_id,))
+        result = repository.delete_playlist(connection, playlist_id)
+        if result is None:  # pragma: no cover - local_ids came from the same table
+            continue
         summary["playlists_removed"] += 1
-        summary["memberships_removed"] += removed
+        summary["memberships_removed"] += result["memberships_removed"]
 
 
 def _apply_metadata(
@@ -335,67 +295,11 @@ def _apply_metadata(
     summary: dict[str, Any],
 ) -> None:
     """Insert or refresh one video row from a ``videos.list`` resource."""
-    row = _video_row(metadata)
-    video_id = row["id"]
-    if not video_id:
-        return
-
-    existing = connection.execute("SELECT * FROM videos WHERE id = ?", (video_id,)).fetchone()
-    if existing is None:
-        connection.execute(
-            """
-            INSERT INTO videos
-                (id, title, channel, channel_id, duration, published_at,
-                 thumbnail_url, status, etag)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                video_id,
-                row["title"],
-                row["channel"],
-                row["channel_id"],
-                row["duration"],
-                row["published_at"],
-                row["thumbnail_url"],
-                AVAILABLE,
-                row["etag"],
-            ),
-        )
+    change = repository.upsert_video(connection, metadata)
+    if change == "added":
         summary["videos_added"] += 1
-        return
-
-    # Never clobber a column the API omitted this time; always restore status.
-    changes = {
-        field: row[field]
-        for field in _VIDEO_FIELDS
-        if row[field] is not None and existing[field] != row[field]
-    }
-    if existing["status"] != AVAILABLE:
-        changes["status"] = AVAILABLE
-    if not changes:
-        return
-
-    assignments = ", ".join(f"{field} = ?" for field in changes)
-    connection.execute(
-        f"UPDATE videos SET {assignments} WHERE id = ?",
-        (*changes.values(), video_id),
-    )
-    summary["videos_updated"] += 1
-
-
-def _mark_unavailable(
-    connection: sqlite3.Connection,
-    video_id: str,
-    existing: sqlite3.Row | None,
-) -> bool:
-    """Flag a video unavailable; return whether the row actually changed."""
-    if existing is None:
-        connection.execute("INSERT INTO videos (id, status) VALUES (?, ?)", (video_id, UNAVAILABLE))
-        return True
-    if existing["status"] == AVAILABLE:
-        connection.execute("UPDATE videos SET status = ? WHERE id = ?", (UNAVAILABLE, video_id))
-        return True
-    return False
+    elif change == "updated":
+        summary["videos_updated"] += 1
 
 
 def _drop_memberships(connection: sqlite3.Connection, video_ids: set[str]) -> int:
@@ -426,68 +330,20 @@ def _mirror_memberships(
     for video_id, item in desired.items():
         existing = current.get(video_id)
         if existing is None:
-            connection.execute(
-                """
-                INSERT INTO playlist_videos (playlist_id, video_id, position, etag)
-                VALUES (?, ?, ?, ?)
-                """,
-                (playlist_id, video_id, item["position"], item["etag"]),
+            repository.insert_membership(
+                connection, playlist_id, video_id, item["position"], item["etag"]
             )
             summary["memberships_added"] += 1
         elif (existing["position"], existing["etag"]) != (item["position"], item["etag"]):
-            connection.execute(
-                """
-                UPDATE playlist_videos SET position = ?, etag = ?
-                WHERE playlist_id = ? AND video_id = ?
-                """,
-                (item["position"], item["etag"], playlist_id, video_id),
+            repository.insert_membership(
+                connection, playlist_id, video_id, item["position"], item["etag"]
             )
             summary["memberships_updated"] += 1
 
     for video_id in current.keys() - desired.keys():
         # Unavailable videos were already dropped above; only count real rows.
-        summary["memberships_removed"] += connection.execute(
-            "DELETE FROM playlist_videos WHERE playlist_id = ? AND video_id = ?",
-            (playlist_id, video_id),
-        ).rowcount
-
-
-def _playlist_row(playlist: dict[str, Any]) -> dict[str, Any]:
-    snippet = playlist.get("snippet") or {}
-    return {
-        "id": playlist.get("id"),
-        "title": snippet.get("title"),
-        "published_at": snippet.get("publishedAt"),
-        "etag": playlist.get("etag"),
-    }
-
-
-def _video_row(video: dict[str, Any]) -> dict[str, Any]:
-    snippet = video.get("snippet") or {}
-    content = video.get("contentDetails") or {}
-    thumbnails = snippet.get("thumbnails") or {}
-    thumbnail = thumbnails.get("default") or thumbnails.get("medium") or {}
-    return {
-        "id": video.get("id"),
-        "title": snippet.get("title"),
-        "channel": snippet.get("channelTitle"),
-        "channel_id": snippet.get("channelId"),
-        "duration": _parse_duration(content.get("duration")),
-        "published_at": snippet.get("publishedAt"),
-        "thumbnail_url": thumbnail.get("url"),
-        "etag": video.get("etag"),
-    }
-
-
-def _parse_duration(value: str | None) -> int | None:
-    """Convert an ISO-8601 duration such as ``PT1H2M3S`` into seconds."""
-    if not value:
-        return None
-    match = _DURATION_RE.fullmatch(value)
-    if match is None:
-        return None
-    parts = {name: int(amount) if amount else 0 for name, amount in match.groupdict().items()}
-    return parts["days"] * 86400 + parts["hours"] * 3600 + parts["minutes"] * 60 + parts["seconds"]
+        if repository.remove_membership(connection, playlist_id, video_id):
+            summary["memberships_removed"] += 1
 
 
 def _get_state(connection: sqlite3.Connection, key: str) -> str | None:
