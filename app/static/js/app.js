@@ -47,7 +47,20 @@ export async function apiFetch(url, options = {}) {
 
   if (!response.ok) {
     const message = payload?.message || `Request failed (${response.status})`;
-    throw new ApiError(message, response.status, payload);
+    const error = new ApiError(message, response.status, payload);
+    const authUrl = response.status === 401 ? payload?.details?.auth_url : null;
+    if (authUrl) {
+      const target = new URL(authUrl, window.location.origin);
+      if (target.origin === window.location.origin) {
+        target.searchParams.set(
+          "next",
+          window.location.pathname + window.location.search,
+        );
+        error.redirecting = true;
+        window.location.assign(target.href);
+      }
+    }
+    throw error;
   }
 
   // A successful action is the moment to reconcile the UI with reality.
@@ -119,6 +132,7 @@ export function clearAppError() {
 }
 
 export function showError(errorOrMessage) {
+  if (errorOrMessage?.redirecting) return;
   const message =
     (typeof errorOrMessage === "string" ? errorOrMessage : errorOrMessage?.message) ||
     "Something went wrong.";

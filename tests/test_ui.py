@@ -229,11 +229,17 @@ def test_unauthenticated_html_views_redirect_but_healthz_stays_unguarded(
 ) -> None:
     client = _make_app(db_path, fake, authenticated=False).test_client()
 
-    for path in ("/", "/playlists/p1", "/search?q=x", "/orphaned"):
+    expected = {
+        "/": "/auth/login?next=%2F",
+        "/playlists/p1": "/auth/login?next=%2Fplaylists%2Fp1",
+        "/search?q=x": "/auth/login?next=%2Fsearch%3Fq%3Dx",
+        "/orphaned": "/auth/login?next=%2Forphaned",
+    }
+    for path, location in expected.items():
         response = client.get(path)
 
         assert response.status_code == 302, path
-        assert response.headers["Location"] == "/auth/login"
+        assert response.headers["Location"] == location
 
     health = client.get("/healthz")
     assert health.status_code == 200
@@ -2008,3 +2014,59 @@ def test_app_js_measures_title_overflow_and_refreshes_the_fade(
     visibility = visibility[: visibility.index("const TRUNCATED_TITLE_CLASS")]
     assert "(hidden ? hiddenList : visibleList).append(item)" in visibility
     assert "scheduleTitleTruncationRefresh();" in visibility
+
+
+def test_app_js_navigates_to_login_when_a_401_asks_for_reauth(
+    client: FlaskClient,
+) -> None:
+    """Static check: no browser harness, so assert the reauth wiring in source.
+
+    A 401 carrying details.auth_url must send the browser to a same-origin
+    login URL with the current page and query as next, and the thrown error
+    must be marked so showError returns before flashing the banner while the
+    page unloads.
+    """
+    source = client.get("/static/js/app.js").get_data(as_text=True)
+
+    # Isolate the shared fetch helper so the rules cannot be satisfied by
+    # unrelated redirects elsewhere in the module (e.g. the new-playlist form).
+    start = source.index("export async function apiFetch")
+    end = source.index("\nexport ", start + 1)
+    api_fetch = source[start:end]
+
+    assert "auth_url" in api_fetch, "apiFetch must read details.auth_url from a 401 response"
+    assert re.search(r"\bstatus\b\s*===?\s*401", api_fetch), (
+        "the reauth branch must trigger on a 401 response"
+    )
+
+    # Resolve the login URL against the page origin and refuse cross-origin URLs.
+    assert re.search(r"new URL\(\s*[^,]+,\s*window\.location\.origin\s*\)", api_fetch), (
+        "apiFetch must resolve auth_url against window.location.origin"
+    )
+    assert re.search(
+        r"\.origin\s*[!=]==?\s*window\.location\.origin"
+        r"|window\.location\.origin\s*[!=]==?\s*[\w.]+\.origin",
+        api_fetch,
+    ), "apiFetch must refuse auth_url values that leave the origin"
+
+    # Preserve the current page through consent.
+    assert "window.location.pathname" in api_fetch
+    assert "window.location.search" in api_fetch
+    assert re.search(r"searchParams\.(?:set|append)\(\s*[\"']next[\"']", api_fetch), (
+        "apiFetch must append the current page as the next query parameter"
+    )
+
+    assert re.search(r"window\.location\.assign\(\s*\w", api_fetch), (
+        "apiFetch must navigate to the login URL with window.location.assign"
+    )
+    assert re.search(r"\bredirecting\b\s*=\s*true", api_fetch), (
+        "the thrown ApiError must be marked as redirecting"
+    )
+
+    # showError must bail out for that marked error instead of flashing a banner.
+    start = source.index("export function showError")
+    end = source.index("\nexport ", start + 1)
+    show_error = source[start:end]
+    assert re.search(r"if\s*\([^)]*redirecting[^)]*\)\s*\{?\s*return", show_error), (
+        "showError must return early for a redirecting error"
+    )

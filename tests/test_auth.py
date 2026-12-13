@@ -93,6 +93,39 @@ def test_second_callback_updates_the_single_auth_row(
     assert _stored_tokens(db_path) == ["refresh-token-2"]
 
 
+def test_refresh_token_lifecycle_owns_the_consent_timestamp(app: Flask) -> None:
+    """Saving a token records its consent time; clearing it removes every trace."""
+    with app.app_context():
+        auth.save_refresh_token("refresh-token-1")
+
+        connection = db.get_db()
+        row = connection.execute(
+            "SELECT value FROM app_state WHERE key = ?", (auth.AUTH_CONNECTED_AT_KEY,)
+        ).fetchone()
+        assert row is not None, "saving a refresh token must record the consent timestamp"
+
+        connected_at = datetime.fromisoformat(row["value"])
+        assert connected_at.tzinfo is not None, "auth_connected_at must be timezone-aware UTC"
+        assert connected_at.utcoffset() == timedelta(0), "auth_connected_at must be UTC"
+        assert abs((datetime.now(UTC) - connected_at).total_seconds()) < 60
+
+        # Legacy/corrupt installs may hold more than one auth row; clearing the
+        # token must remove all of them, not just the first.
+        connection.execute(
+            "INSERT INTO auth (refresh_token, updated_at) VALUES (?, ?)",
+            ("refresh-token-2", datetime.now(UTC).isoformat()),
+        )
+        connection.commit()
+
+        auth.clear_refresh_token()
+
+        assert connection.execute("SELECT COUNT(*) FROM auth").fetchone()[0] == 0
+        marker = connection.execute(
+            "SELECT value FROM app_state WHERE key = ?", (auth.AUTH_CONNECTED_AT_KEY,)
+        ).fetchone()
+        assert marker is None, "clearing a refresh token must delete its consent timestamp"
+
+
 def _s256_challenge(verifier: str) -> str:
     digest = hashlib.sha256(verifier.encode("ascii")).digest()
     return base64.urlsafe_b64encode(digest).decode("ascii").rstrip("=")
@@ -180,7 +213,42 @@ def test_guard_redirects_to_login_when_no_token(client: FlaskClient) -> None:
     response = client.get("/")
 
     assert response.status_code == 302
-    assert response.headers["Location"] == "/auth/login"
+    assert response.headers["Location"] == "/auth/login?next=%2F"
+
+
+@pytest.mark.parametrize(
+    ("request_target", "original_request"),
+    [
+        ("/playlists/p1", "/playlists/p1"),
+        ("/search?q=beet", "/search?q=beet"),
+    ],
+)
+def test_guard_redirect_carries_the_original_request_as_encoded_next(
+    client: FlaskClient,
+    request_target: str,
+    original_request: str,
+) -> None:
+    """A guarded page redirect must preserve where the browser was headed.
+
+    The destination is ``/auth/login`` with a ``next`` query parameter holding
+    the original path and query string, percent-encoded so its own delimiters
+    stay inside the parameter value instead of splitting the redirect target.
+    """
+    response = client.get(request_target)
+
+    assert response.status_code == 302
+    location = response.headers["Location"]
+    parsed = urlparse(location)
+
+    assert parsed.path == "/auth/login", (
+        f"the guard must redirect {request_target} to /auth/login, not {location!r}"
+    )
+    assert parse_qs(parsed.query).get("next") == [original_request], (
+        "the login redirect must carry the full original path and query string as next"
+    )
+    assert parsed.query.count("=") == 1 and "?" not in parsed.query, (
+        f"next must be percent-encoded in {location!r}, keeping its path and query inside the value"
+    )
 
 
 def test_guard_allows_request_after_token_is_stored(app: Flask, client: FlaskClient) -> None:
@@ -341,3 +409,67 @@ def test_expired_access_token_is_refreshed_through_the_token_endpoint(
     assert body["refresh_token"] == ["stored-refresh-token"]
     assert body["client_id"] == ["test-client-id"]
     assert body["client_secret"] == ["test-client-secret"]
+
+
+def test_safe_next_path_keeps_local_paths_and_falls_back_to_root() -> None:
+    """A ``next`` target must stay on this origin; unsafe values become ``/``."""
+    safe_next_path = auth.safe_next_path
+
+    preserved = (
+        "/",
+        "/playlists/p1",
+        "/search?q=beet",
+    )
+    for value in preserved:
+        assert safe_next_path(value) == value, f"local path {value!r} must be preserved"
+
+    rejected = (
+        ("https://evil.example/x", "absolute URL"),
+        ("//evil.example", "scheme-relative URL"),
+        ("/\\evil.example", "backslash"),
+        ("\\\\evil.example", "backslash"),
+        ("/%5Cevil.example", "encoded backslash"),
+        ("/%5cevil.example", "encoded backslash"),
+        ("/playlists/\x00p1", "NUL control character"),
+        ("/playlists/\np1", "newline control character"),
+        ("/playlists/\rp1", "carriage-return control character"),
+        ("/playlists/\tp1", "tab control character"),
+    )
+    for value, label in rejected:
+        assert safe_next_path(value) == "/", f"{label} {value!r} must fall back to '/'"
+
+
+def test_consent_flow_returns_to_the_validated_next_path(
+    client: FlaskClient,
+    db_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Login keeps a safe ``next`` across consent; the callback returns there once."""
+    consent = client.get("/auth/login?next=/playlists/p1")
+
+    assert consent.status_code == 302
+    assert urlparse(consent.headers["Location"]).netloc == "accounts.google.com"
+    with client.session_transaction() as pending:
+        assert "/playlists/p1" in pending.values(), (
+            "the validated next path must be stored in the session before consent"
+        )
+
+    monkeypatch.setattr(auth, "exchange_code", lambda code: "refresh-token-next")
+    callback = client.get("/auth/oauth2callback?code=authorization-code")
+
+    assert callback.status_code == 302
+    assert callback.headers["Location"] == "/playlists/p1"
+    assert _stored_tokens(db_path) == ["refresh-token-next"]
+    with client.session_transaction() as after_callback:
+        assert "/playlists/p1" not in after_callback.values(), (
+            "the callback must consume the stored next path"
+        )
+
+    unsafe = client.get("/auth/login?next=//evil.example")
+
+    assert unsafe.status_code == 302
+    with client.session_transaction() as rejected:
+        assert "//evil.example" not in rejected.values(), (
+            "a scheme-relative next must never be stored"
+        )
+        assert "/" in rejected.values(), "an unsafe next must be stored as '/'"

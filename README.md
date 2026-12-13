@@ -191,16 +191,23 @@ Mutations already applied on YouTube are unaffected.
 
 **Consent is rejected or the token is expired/revoked.** While the OAuth app is
 in Testing, refresh tokens can expire (for example after seven days), or you may
-revoke access in your Google account. Delete the stored auth row and consent
-again:
+revoke access in your Google account. The app self-heals: when Google rejects
+the stored refresh token with `invalid_grant`, the dead token is deleted from
+SQLite and the browser is sent back through Google's consent screen
+automatically. After consent you return to the page you were on. The action that
+failed is not replayed — repeat it once you are reconnected.
 
-```bash
-docker compose exec web python -c "import sqlite3; c = sqlite3.connect('/data/app.db'); c.execute('DELETE FROM auth'); c.commit()"
-# then open http://localhost:8000 and complete consent
-```
+If you would rather reset everything (database, refresh token, notes), use
+`docker compose down -v`.
 
-Alternatively `docker compose down -v` removes the whole volume (also deletes
-notes).
+**`502 youtube_error` right after consent (configuration error).** If Google
+rejects a token that was just issued, the app keeps it and returns
+`502 youtube_error` instead of looping back through consent. That points at the
+OAuth configuration, not a stale token. Check that `YT_CLIENT_ID` and
+`YT_CLIENT_SECRET` match the same OAuth client in Google Cloud, that the OAuth
+client still exists, and that the OAuth consent screen publishing status is
+what you expect (Testing with your account under **Test users**, or Published).
+Fix the configuration, then open <http://localhost:8000/auth/login> to reconnect.
 
 **Compose refuses to start and mentions `SECRET_KEY`.** There is no `.env`, or
 `SECRET_KEY` is blank. Run `cp .env.example .env` and set a value.
@@ -213,8 +220,25 @@ removes the named volume; `docker compose up --build` recreates the database.
 
 ## Error handling
 
-YouTube failures return a structured JSON error (`502 youtube_error`) with
-YouTube's own message and reason in `details`. The UI shows a dismissible,
-non-blocking app banner. There is no retry queue in v1: a failed mutation is not
-saved locally, and the next successful sync reconciles the UI back to YouTube
-truth.
+YouTube failures return a structured JSON error (`502 youtube_error`); the UI
+shows a dismissible, non-blocking app banner. For an upstream YouTube failure,
+`details` carries YouTube's own message and reason. The one exception is the
+configuration error described in Troubleshooting: a token Google rejects
+immediately after consent returns `502 youtube_error` with only a `message` and
+no `details`. There is no retry queue in v1: a failed mutation is not saved
+locally, the failed action is not replayed, and the next successful sync
+reconciles the UI back to YouTube truth.
+
+401 responses use two codes:
+
+- `reauth_required` — the stored refresh token was revoked or expired. The app
+  already deleted it and will not retry it. Its `details` carries
+  `reason: "invalid_grant"` as well as `auth_url`.
+- `unauthorized` — no refresh token is stored, for example because another tab
+  cleared it. Its `details` carries only `auth_url`; there is no `reason`.
+
+Both carry `details.auth_url` (`/auth/login`). The UI navigates there
+automatically, passing the current page as `next` so consent returns you to it.
+The failed action is not replayed; retry it after reconnecting. A token Google
+rejects immediately after consent is a configuration error, so the app keeps it
+and returns `502 youtube_error` with no redirect (see Troubleshooting).
