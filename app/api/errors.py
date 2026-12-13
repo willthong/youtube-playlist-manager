@@ -6,27 +6,41 @@ mapping from a ``googleapiclient`` ``HttpError`` to a 502 payload lives in
 :func:`youtube_failure`, and :func:`youtube_call` is the single wrapper every
 YouTube-touching route uses.
 
-There is deliberately no retry queue in v1. A failed mutation is not written
-locally; the next successful sync reconciles the UI back to YouTube truth.
+:func:`youtube_call` also owns auth recovery: a definitive ``invalid_grant``
+clears the dead refresh token and raises a 401 ``reauth_required``, while a
+token rejected immediately after consent becomes a 502 configuration error and
+is kept. Recovery logs only the request path and the token's ``updated_at``
+fingerprint, never the token itself.
+
+There is deliberately no retry queue in v1: a failed mutation is not written
+locally, and the failed action is never replayed automatically; the next
+successful sync reconciles the UI back to YouTube truth.
 """
 
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
+import logging
+from collections.abc import Callable, Mapping
 from http import HTTPStatus
 from typing import Any
 
-from flask import Flask, jsonify
-from google.auth.exceptions import GoogleAuthError
+from flask import Flask, has_request_context, jsonify, request
+from google.auth.exceptions import GoogleAuthError, RefreshError
 from googleapiclient.errors import HttpError
 from httplib2.error import HttpLib2Error
 
+logger = logging.getLogger(__name__)
+
 #: Stable machine-readable error codes.
 UNAUTHORIZED = "unauthorized"
+REAUTH_REQUIRED = "reauth_required"
 NOT_FOUND = "not_found"
 INVALID_REQUEST = "invalid_request"
 YOUTUBE_ERROR = "youtube_error"
+
+#: Browser route that starts Google consent; 401 bodies point the UI at it.
+LOGIN_PATH = "/auth/login"
 
 #: Failures that mean "YouTube could not complete the call".
 YOUTUBE_EXCEPTIONS = (HttpError, GoogleAuthError, HttpLib2Error, OSError)
@@ -60,9 +74,43 @@ class APIError(Exception):
         return body
 
 
-def unauthorized(message: str = "No YouTube account connected; visit /auth/login") -> APIError:
+def is_invalid_grant(exc: BaseException) -> bool:
+    """Return True when a refresh failure is a definitive revoked or expired grant."""
+    if not isinstance(exc, RefreshError) or exc.retryable:
+        return False
+    # Prefer the token-endpoint payload, but a mapping without an ``error`` key
+    # still leaves the message fallback available for older google-auth shapes.
+    if len(exc.args) > 1 and isinstance(exc.args[1], Mapping) and "error" in exc.args[1]:
+        return exc.args[1]["error"] == "invalid_grant"
+    message = exc.args[0] if exc.args else ""
+    return isinstance(message, str) and message.startswith("invalid_grant")
+
+
+def unauthorized(message: str = f"No YouTube account connected; visit {LOGIN_PATH}") -> APIError:
     """Build a 401 for API routes that need a stored refresh token."""
-    return APIError(HTTPStatus.UNAUTHORIZED, UNAUTHORIZED, message)
+    return APIError(HTTPStatus.UNAUTHORIZED, UNAUTHORIZED, message, {"auth_url": LOGIN_PATH})
+
+
+def reauth_required() -> APIError:
+    """Build a 401 telling the browser the stored grant was revoked."""
+    return APIError(
+        HTTPStatus.UNAUTHORIZED,
+        REAUTH_REQUIRED,
+        "YouTube authorization expired or was revoked. Reconnect to continue.",
+        {"reason": "invalid_grant", "auth_url": LOGIN_PATH},
+    )
+
+
+def configuration_error() -> APIError:
+    """Build a 502 for a token Google rejected immediately after consent."""
+    return APIError(
+        HTTPStatus.BAD_GATEWAY,
+        YOUTUBE_ERROR,
+        "YouTube rejected the refresh token immediately after consent. "
+        "Check that YT_CLIENT_ID and YT_CLIENT_SECRET match the OAuth client, "
+        "that the OAuth client still exists, and that the OAuth consent screen "
+        f"is published. Fix the configuration, then open {LOGIN_PATH} to reconnect.",
+    )
 
 
 def not_found(message: str) -> APIError:
@@ -85,6 +133,22 @@ def youtube_call[T](call: Callable[[], T]) -> T:
         return call()
     except APIError:
         raise
+    except RefreshError as exc:
+        if not is_invalid_grant(exc):
+            raise youtube_failure(exc) from exc
+        # Imported lazily so this module stays importable without an app context.
+        from app.auth import clear_refresh_token, consent_is_recent, refresh_token_updated_at
+
+        if consent_is_recent():
+            raise configuration_error() from exc
+        logger.warning(
+            "YouTube rejected the stored refresh token: reason=invalid_grant path=%s "
+            "token_updated_at=%s; clearing the stored token",
+            request.path if has_request_context() else None,
+            refresh_token_updated_at(),
+        )
+        clear_refresh_token()
+        raise reauth_required() from exc
     except YOUTUBE_EXCEPTIONS as exc:
         raise youtube_failure(exc) from exc
 

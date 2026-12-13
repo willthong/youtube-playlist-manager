@@ -7,7 +7,7 @@ from collections.abc import Callable
 from types import SimpleNamespace
 
 import pytest
-from google.auth.exceptions import GoogleAuthError
+from google.auth.exceptions import GoogleAuthError, RefreshError
 from googleapiclient.errors import HttpError
 
 from app.api import errors
@@ -114,6 +114,34 @@ def test_auth_error_maps_to_502_youtube_error() -> None:
     }
 
 
+def test_is_invalid_grant_falls_back_to_the_message_when_payload_lacks_an_error_key() -> None:
+    exc = RefreshError(
+        "invalid_grant: Token has been expired or revoked.",
+        {"error_description": "Token has been expired or revoked."},
+        retryable=False,
+    )
+
+    assert errors.is_invalid_grant(exc), "the message fallback must survive a partial payload"
+
+    unrelated = RefreshError(
+        "invalid_client: Unauthorized",
+        {"error_description": "Unauthorized"},
+        retryable=False,
+    )
+
+    assert not errors.is_invalid_grant(unrelated), "the fallback must still classify by message"
+
+
+def test_is_invalid_grant_prefers_the_payload_error_over_the_message() -> None:
+    exc = RefreshError(
+        "invalid_grant: Token has been expired or revoked.",
+        {"error": "invalid_client"},
+        retryable=False,
+    )
+
+    assert not errors.is_invalid_grant(exc), "a mapping with an error key must win over the message"
+
+
 def test_youtube_call_wraps_upstream_failures(
     youtube_http_error: Callable[..., HttpError],
 ) -> None:
@@ -127,10 +155,11 @@ def test_youtube_call_wraps_upstream_failures(
     assert info.value.error == errors.YOUTUBE_ERROR
 
 
-def test_unauthorized_never_includes_details() -> None:
+def test_unauthorized_carries_auth_url_but_no_reason() -> None:
     api_error = errors.unauthorized("connect the account first")
 
     assert api_error.payload() == {
         "error": "unauthorized",
         "message": "connect the account first",
+        "details": {"auth_url": "/auth/login"},
     }
