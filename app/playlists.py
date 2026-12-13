@@ -1,4 +1,11 @@
-"""Local persistence for playlists and their memberships.
+"""Local persistence for playlists, videos and their memberships.
+
+This module owns the translation from YouTube resource dicts to local rows and
+the upserts that apply them, so the sync engine and the REST API share one
+implementation instead of each maintaining its own SQL. Upserts report whether
+they added or updated a row, which lets the sync engine keep its counters
+without re-querying. YouTube owns the metadata; local-only values such as
+``playlists.hidden`` and notes are preserved across an upsert.
 
 The REST API pushes every mutation to YouTube first and only then calls these
 helpers, so a database write always reflects a request YouTube already
@@ -8,14 +15,37 @@ committing stays with the caller so a request can apply its writes atomically.
 
 from __future__ import annotations
 
+import re
 import sqlite3
-from typing import Any
+from typing import Any, Literal
 
 from app.media import attach_media_urls
 from app.notes import attach_notes
 
+AVAILABLE = "available"
+UNAVAILABLE = "unavailable"
+
 #: Playlist columns mirrored from the YouTube resource.
 PLAYLIST_FIELDS: tuple[str, ...] = ("id", "title", "published_at", "etag")
+
+#: Video columns mirrored from the YouTube resource (``status`` is managed here).
+VIDEO_FIELDS: tuple[str, ...] = (
+    "title",
+    "channel",
+    "channel_id",
+    "duration",
+    "published_at",
+    "thumbnail_url",
+    "etag",
+)
+
+#: Outcome of an upsert, so a caller can report what changed without re-querying.
+Change = Literal["added", "updated"]
+
+_DURATION_RE = re.compile(
+    r"P(?:(?P<days>\d+)D)?"
+    r"(?:T(?:(?P<hours>\d+)H)?(?:(?P<minutes>\d+)M)?(?:(?P<seconds>\d+)S)?)?"
+)
 
 #: Keeps the ``IN (...)`` membership lookup below SQLite's parameter limit.
 _LOOKUP_CHUNK = 500
@@ -153,29 +183,55 @@ def playlist_from_resource(resource: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def upsert_playlist(conn: sqlite3.Connection, resource: dict[str, Any]) -> Change | None:
+    """Insert or refresh a playlist from a YouTube resource.
+
+    Returns ``"added"``/``"updated"`` so the sync engine can count changes, or
+    ``None`` when the resource has no id or nothing changed. An update never
+    clears a column the API omitted this time, and it preserves the local
+    ``hidden`` preference because that is not a YouTube-owned column.
+    """
+    row = playlist_from_resource(resource)
+    playlist_id = row["id"]
+    if not playlist_id:
+        return None
+
+    existing = conn.execute("SELECT * FROM playlists WHERE id = ?", (playlist_id,)).fetchone()
+    if existing is None:
+        conn.execute(
+            """
+            INSERT INTO playlists (id, title, published_at, etag)
+            VALUES (:id, :title, :published_at, :etag)
+            """,
+            row,
+        )
+        return "added"
+
+    changes = {
+        field: row[field]
+        for field in PLAYLIST_FIELDS[1:]
+        if row[field] is not None and existing[field] != row[field]
+    }
+    if not changes:
+        return None
+    assignments = ", ".join(f"{field} = ?" for field in changes)
+    conn.execute(
+        f"UPDATE playlists SET {assignments} WHERE id = ?",
+        (*changes.values(), playlist_id),
+    )
+    return "updated"
+
+
 def insert_playlist(conn: sqlite3.Connection, resource: dict[str, Any]) -> dict[str, Any]:
     """Insert (or refresh) a playlist from a YouTube resource and return it."""
-    row = playlist_from_resource(resource)
-    if not row["id"]:
+    playlist_id = playlist_from_resource(resource)["id"]
+    if not playlist_id:
         raise ValueError("YouTube playlist resource is missing an id")
-    conn.execute(
-        """
-        INSERT INTO playlists (id, title, published_at, etag)
-        VALUES (:id, :title, :published_at, :etag)
-        ON CONFLICT (id) DO UPDATE SET
-            title = excluded.title,
-            published_at = excluded.published_at,
-            etag = excluded.etag
-        """,
-        row,
-    )
-    stored = conn.execute(
-        "SELECT id, title, published_at, hidden FROM playlists WHERE id = ?",
-        (row["id"],),
-    ).fetchone()
+    upsert_playlist(conn, resource)
+    stored = get_playlist(conn, playlist_id)
     if stored is None:  # pragma: no cover - the write above just created it
-        raise RuntimeError(f"playlist {row['id']} disappeared after upsert")
-    return {**dict(stored), "hidden": bool(stored["hidden"])}
+        raise RuntimeError(f"playlist {playlist_id} disappeared after upsert")
+    return stored
 
 
 def set_playlist_hidden(
@@ -219,7 +275,7 @@ def delete_playlist(conn: sqlite3.Connection, playlist_id: str) -> dict[str, Any
         (playlist_id,),
     ).rowcount
     conn.execute("DELETE FROM playlists WHERE id = ?", (playlist_id,))
-    orphaned = sorted(video_id for video_id in members if not _has_membership(conn, video_id))
+    orphaned = sorted(_videos_without_membership(conn, members))
     return {
         "id": playlist_id,
         "deleted": True,
@@ -228,12 +284,105 @@ def delete_playlist(conn: sqlite3.Connection, playlist_id: str) -> dict[str, Any
     }
 
 
-def _has_membership(conn: sqlite3.Connection, video_id: str) -> bool:
-    row = conn.execute(
-        "SELECT 1 FROM playlist_videos WHERE video_id = ? LIMIT 1",
-        (video_id,),
-    ).fetchone()
-    return row is not None
+def _videos_without_membership(conn: sqlite3.Connection, video_ids: list[str]) -> list[str]:
+    """Return the ids that belong to no playlist, using chunked lookups."""
+    ids = list(dict.fromkeys(video_ids))
+    remaining: set[str] = set()
+    for start in range(0, len(ids), _LOOKUP_CHUNK):
+        chunk = ids[start : start + _LOOKUP_CHUNK]
+        placeholders = ", ".join("?" for _ in chunk)
+        rows = conn.execute(
+            f"""
+            SELECT DISTINCT video_id
+            FROM playlist_videos
+            WHERE video_id IN ({placeholders})
+            """,
+            chunk,
+        )
+        remaining.update(row["video_id"] for row in rows)
+    return [video_id for video_id in ids if video_id not in remaining]
+
+
+def video_from_resource(resource: dict[str, Any]) -> dict[str, Any]:
+    """Flatten a ``videos.list`` resource into local columns."""
+    snippet = resource.get("snippet") or {}
+    content = resource.get("contentDetails") or {}
+    thumbnails = snippet.get("thumbnails") or {}
+    thumbnail = thumbnails.get("default") or thumbnails.get("medium") or {}
+    return {
+        "id": resource.get("id"),
+        "title": snippet.get("title"),
+        "channel": snippet.get("channelTitle"),
+        "channel_id": snippet.get("channelId"),
+        "duration": _parse_duration(content.get("duration")),
+        "published_at": snippet.get("publishedAt"),
+        "thumbnail_url": thumbnail.get("url"),
+        "etag": resource.get("etag"),
+    }
+
+
+def upsert_video(conn: sqlite3.Connection, resource: dict[str, Any]) -> Change | None:
+    """Insert or refresh a video from a ``videos.list`` resource.
+
+    Returns ``"added"``/``"updated"``, or ``None`` when the resource has no id
+    or nothing changed. An update never clears a column the API omitted, and a
+    video YouTube serves again is restored to ``available``.
+    """
+    row = video_from_resource(resource)
+    video_id = row["id"]
+    if not video_id:
+        return None
+
+    existing = conn.execute("SELECT * FROM videos WHERE id = ?", (video_id,)).fetchone()
+    if existing is None:
+        conn.execute(
+            """
+            INSERT INTO videos
+                (id, title, channel, channel_id, duration, published_at,
+                 thumbnail_url, status, etag)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                video_id,
+                row["title"],
+                row["channel"],
+                row["channel_id"],
+                row["duration"],
+                row["published_at"],
+                row["thumbnail_url"],
+                AVAILABLE,
+                row["etag"],
+            ),
+        )
+        return "added"
+
+    changes = {
+        field: row[field]
+        for field in VIDEO_FIELDS
+        if row[field] is not None and existing[field] != row[field]
+    }
+    if existing["status"] != AVAILABLE:
+        changes["status"] = AVAILABLE
+    if not changes:
+        return None
+    assignments = ", ".join(f"{field} = ?" for field in changes)
+    conn.execute(
+        f"UPDATE videos SET {assignments} WHERE id = ?",
+        (*changes.values(), video_id),
+    )
+    return "updated"
+
+
+def mark_video_unavailable(conn: sqlite3.Connection, video_id: str) -> bool:
+    """Flag a video unavailable; return whether the row actually changed."""
+    row = conn.execute("SELECT status FROM videos WHERE id = ?", (video_id,)).fetchone()
+    if row is None:
+        conn.execute("INSERT INTO videos (id, status) VALUES (?, ?)", (video_id, UNAVAILABLE))
+        return True
+    if row["status"] == AVAILABLE:
+        conn.execute("UPDATE videos SET status = ? WHERE id = ?", (UNAVAILABLE, video_id))
+        return True
+    return False
 
 
 def get_video(conn: sqlite3.Connection, video_id: str) -> dict[str, Any] | None:
@@ -339,6 +488,17 @@ def reorder_membership(
     video_ids.insert(target, video_id)
     _write_positions(conn, playlist_id, video_ids)
     return target
+
+
+def _parse_duration(value: str | None) -> int | None:
+    """Convert an ISO-8601 duration such as ``PT1H2M3S`` into seconds."""
+    if not value:
+        return None
+    match = _DURATION_RE.fullmatch(value)
+    if match is None:
+        return None
+    parts = {name: int(amount) if amount else 0 for name, amount in match.groupdict().items()}
+    return parts["days"] * 86400 + parts["hours"] * 3600 + parts["minutes"] * 60 + parts["seconds"]
 
 
 def _ordered_video_ids(conn: sqlite3.Connection, playlist_id: str) -> list[str]:

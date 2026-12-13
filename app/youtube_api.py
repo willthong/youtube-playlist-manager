@@ -83,7 +83,7 @@ class YouTubeAPI:
         done here instead of leaking the extra lookup into callers.
         """
         for item in self.list_playlist_items(playlist_id):
-            if _playlist_item_video_id(item) == video_id:
+            if video_id_from_playlist_item(item) == video_id:
                 return item.get("id")
         return None
 
@@ -176,7 +176,7 @@ def build_client() -> YouTubeAPI:
     return YouTubeAPI(build_youtube_service())
 
 
-def _playlist_item_video_id(item: dict[str, Any]) -> str | None:
+def video_id_from_playlist_item(item: dict[str, Any]) -> str | None:
     """Extract the video id from the several shapes YouTube uses for items."""
     snippet = item.get("snippet") or {}
     content = item.get("contentDetails") or {}
